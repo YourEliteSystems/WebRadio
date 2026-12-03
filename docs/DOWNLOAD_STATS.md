@@ -1,17 +1,17 @@
 # 📊 WebRadio Download Statistics
 
-> Automatisch aus den GitHub Release-Assets erzeugt. Stand: 2026-12-01T20:56:44.226Z.
+> Automatisch aus den GitHub Release-Assets erzeugt. Stand: 2026-12-03T02:07:17.183Z.
 
 Diese Statistik zählt bewusst nur Installations-/Distributionspakete. Update-Metadaten (.yml/.json), Blockmaps, Checksums und Builder-Debug-Dateien werden ausgeschlossen.
 
 ## Gesamt
 
-**139 Downloads**
+**144 Downloads**
 
 | Plattform | Downloads |
 | --- | ---: |
-| Linux AppImage | 67 |
-| Windows | 38 |
+| Linux AppImage | 69 |
+| Windows | 41 |
 | Arch Linux | 29 |
 | other | 5 |
 
@@ -20,7 +20,7 @@ Diese Statistik zählt bewusst nur Installations-/Distributionspakete. Update-Me
 | Release | Typ | Downloads |
 | --- | --- | ---: |
 | v1.0.8-rc.1 | Pre-release | 13 |
-| v1.0.7 | Stable | 11 |
+| v1.0.7 | Stable | 13 |
 | v1.0.7-beta.3 | Pre-release | 8 |
 | v1.0.7-beta.2 | Pre-release | 6 |
 | v1.0.7-beta.1 | Pre-release | 5 |
@@ -29,7 +29,7 @@ Diese Statistik zählt bewusst nur Installations-/Distributionspakete. Update-Me
 | v1.0.7-alpha.3 | Pre-release | 4 |
 | v1.0.7-alpha.2 | Pre-release | 9 |
 | v1.0.7-alpha.1 | Pre-release | 5 |
-| v1.0.6 | Stable | 11 |
+| v1.0.6 | Stable | 13 |
 | v1.0.6-beta.7 | Pre-release | 5 |
 | v1.0.6-beta.6 | Pre-release | 7 |
 | v1.0.6-beta.5 | Pre-release | 6 |
@@ -37,7 +37,7 @@ Diese Statistik zählt bewusst nur Installations-/Distributionspakete. Update-Me
 | v1.0.6-beta.3 | Pre-release | 6 |
 | v1.0.6-beta.2 | Pre-release | 13 |
 | v1.0.6-beta.1 | Pre-release | 2 |
-| v1.0.5 | Stable | 2 |
+| v1.0.5 | Stable | 3 |
 | v1.0.0 | Stable | 0 |
 
 ## Methodik
