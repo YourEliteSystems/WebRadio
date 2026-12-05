@@ -1,25 +1,25 @@
 # 📊 WebRadio Download Statistics
 
-> Automatisch aus den GitHub Release-Assets erzeugt. Stand: 2026-12-04T04:11:17.780Z.
+> Automatisch aus den GitHub Release-Assets erzeugt. Stand: 2026-12-05T11:51:55.384Z.
 
 Diese Statistik zählt bewusst nur Installations-/Distributionspakete. Update-Metadaten (.yml/.json), Blockmaps, Checksums und Builder-Debug-Dateien werden ausgeschlossen.
 
 ## Gesamt
 
-**144 Downloads**
+**146 Downloads**
 
 | Plattform | Downloads |
 | --- | ---: |
 | Linux AppImage | 69 |
-| Windows | 41 |
+| Windows | 42 |
 | Arch Linux | 29 |
-| other | 5 |
+| other | 6 |
 
 ## Releases
 
 | Release | Typ | Downloads |
 | --- | --- | ---: |
-| v1.0.8-rc.1 | Pre-release | 13 |
+| v1.0.8-rc.1 | Pre-release | 15 |
 | v1.0.7 | Stable | 13 |
 | v1.0.7-beta.3 | Pre-release | 8 |
 | v1.0.7-beta.2 | Pre-release | 6 |
