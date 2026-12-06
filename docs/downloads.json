@@ -1,12 +1,12 @@
 {
-  "generatedAt": "2026-12-05T11:51:55.384Z",
+  "generatedAt": "2026-12-06T11:48:34.100Z",
   "repository": "YourEliteSystems/WebRadio",
   "definition": "Counts only downloadable application packages. GitHub updater metadata, blockmaps, checksums and builder-debug files are excluded.",
-  "totalDownloads": 146,
+  "totalDownloads": 158,
   "platformDownloads": {
     "other": 6,
     "appimage": 69,
-    "windows": 42,
+    "windows": 54,
     "arch": 29
   },
   "releases": [
@@ -239,10 +239,10 @@
       "name": "WebRadio 1.0.7-alpha.3",
       "publishedAt": "2026-09-26T19:57:07Z",
       "prerelease": true,
-      "downloads": 4,
+      "downloads": 5,
       "platforms": {
         "appimage": 2,
-        "windows": 1,
+        "windows": 2,
         "arch": 1
       },
       "assets": [
@@ -254,7 +254,7 @@
         {
           "name": "WebRadio-1.0.7-alpha.3-win-x64.exe",
           "platform": "windows",
-          "downloads": 1
+          "downloads": 2
         },
         {
           "name": "webradio-1.0.7.alpha.3-1-x86_64.pkg.tar.zst",
@@ -268,10 +268,10 @@
       "name": "WebRadio 1.0.7-alpha.2",
       "publishedAt": "2026-09-26T13:43:13Z",
       "prerelease": true,
-      "downloads": 9,
+      "downloads": 10,
       "platforms": {
         "appimage": 6,
-        "windows": 1,
+        "windows": 2,
         "arch": 2
       },
       "assets": [
@@ -283,7 +283,7 @@
         {
           "name": "WebRadio-1.0.7-alpha.2-win-x64.exe",
           "platform": "windows",
-          "downloads": 1
+          "downloads": 2
         },
         {
           "name": "webradio-1.0.7.alpha.2-1-x86_64.pkg.tar.zst",
@@ -297,10 +297,10 @@
       "name": "WebRadio 1.0.7-alpha.1",
       "publishedAt": "2026-09-25T19:28:42Z",
       "prerelease": true,
-      "downloads": 5,
+      "downloads": 6,
       "platforms": {
         "appimage": 3,
-        "windows": 1,
+        "windows": 2,
         "arch": 1
       },
       "assets": [
@@ -312,7 +312,7 @@
         {
           "name": "WebRadio-1.0.7-alpha.1-win-x64.exe",
           "platform": "windows",
-          "downloads": 1
+          "downloads": 2
         },
         {
           "name": "webradio-1.0.7.alpha.1-1-x86_64.pkg.tar.zst",
@@ -326,11 +326,11 @@
       "name": "WebRadio 1.0.6",
       "publishedAt": "2026-09-18T18:49:43Z",
       "prerelease": false,
-      "downloads": 13,
+      "downloads": 14,
       "platforms": {
         "arch": 2,
         "appimage": 6,
-        "windows": 5
+        "windows": 6
       },
       "assets": [
         {
@@ -346,7 +346,7 @@
         {
           "name": "WebRadio-1.0.6-win-x64.exe",
           "platform": "windows",
-          "downloads": 5
+          "downloads": 6
         }
       ]
     },
@@ -355,10 +355,10 @@
       "name": "WebRadio 1.0.6-beta.7",
       "publishedAt": "2026-09-17T17:43:36Z",
       "prerelease": true,
-      "downloads": 5,
+      "downloads": 6,
       "platforms": {
         "appimage": 3,
-        "windows": 1,
+        "windows": 2,
         "arch": 1
       },
       "assets": [
@@ -370,7 +370,7 @@
         {
           "name": "WebRadio-1.0.6-beta.7-win-x64.exe",
           "platform": "windows",
-          "downloads": 1
+          "downloads": 2
         },
         {
           "name": "webradio-1.0.6.beta.7-1-x86_64.pkg.tar.zst",
@@ -384,10 +384,10 @@
       "name": "WebRadio 1.0.6-beta.6",
       "publishedAt": "2026-09-16T18:51:48Z",
       "prerelease": true,
-      "downloads": 7,
+      "downloads": 8,
       "platforms": {
         "appimage": 4,
-        "windows": 1,
+        "windows": 2,
         "arch": 2
       },
       "assets": [
@@ -399,7 +399,7 @@
         {
           "name": "WebRadio-1.0.6-beta.6-win-x64.exe",
           "platform": "windows",
-          "downloads": 1
+          "downloads": 2
         },
         {
           "name": "webradio-1.0.6.beta.6-1-x86_64.pkg.tar.zst",
@@ -413,10 +413,10 @@
       "name": "WebRadio 1.0.6-beta.5",
       "publishedAt": "2026-09-14T17:56:59Z",
       "prerelease": true,
-      "downloads": 6,
+      "downloads": 7,
       "platforms": {
         "appimage": 4,
-        "windows": 1,
+        "windows": 2,
         "arch": 1
       },
       "assets": [
@@ -428,7 +428,7 @@
         {
           "name": "WebRadio-1.0.6-beta.5-win-x64.exe",
           "platform": "windows",
-          "downloads": 1
+          "downloads": 2
         },
         {
           "name": "webradio-1.0.6.beta.5-1-x86_64.pkg.tar.zst",
@@ -442,10 +442,10 @@
       "name": "WebRadio 1.0.6-beta.4",
       "publishedAt": "2026-09-13T12:34:29Z",
       "prerelease": true,
-      "downloads": 14,
+      "downloads": 15,
       "platforms": {
         "appimage": 5,
-        "windows": 5,
+        "windows": 6,
         "arch": 4
       },
       "assets": [
@@ -457,7 +457,7 @@
         {
           "name": "WebRadio-1.0.6-beta.4-win-x64.exe",
           "platform": "windows",
-          "downloads": 5
+          "downloads": 6
         },
         {
           "name": "webradio-1.0.6.beta.4-1-x86_64.pkg.tar.zst",
@@ -471,10 +471,10 @@
       "name": "WebRadio 1.0.6-beta.3",
       "publishedAt": "2026-09-07T17:53:19Z",
       "prerelease": true,
-      "downloads": 6,
+      "downloads": 7,
       "platforms": {
         "appimage": 4,
-        "windows": 1,
+        "windows": 2,
         "arch": 1
       },
       "assets": [
@@ -486,7 +486,7 @@
         {
           "name": "WebRadio-1.0.6-beta.3-win-x64.exe",
           "platform": "windows",
-          "downloads": 1
+          "downloads": 2
         },
         {
           "name": "webradio-1.0.6.beta.3-1-x86_64.pkg.tar.zst",
@@ -500,10 +500,10 @@
       "name": "WebRadio 1.0.6-beta.2",
       "publishedAt": "2026-09-05T21:46:54Z",
       "prerelease": true,
-      "downloads": 13,
+      "downloads": 14,
       "platforms": {
         "appimage": 5,
-        "windows": 4,
+        "windows": 5,
         "arch": 4
       },
       "assets": [
@@ -515,7 +515,7 @@
         {
           "name": "WebRadio-1.0.6-beta.2-win-x64.exe",
           "platform": "windows",
-          "downloads": 4
+          "downloads": 5
         },
         {
           "name": "webradio-1.0.6.beta.2-1-x86_64.pkg.tar.zst",
@@ -529,15 +529,15 @@
       "name": "WebRadio 1.0.6-beta.1",
       "publishedAt": "2026-08-23T18:31:47Z",
       "prerelease": true,
-      "downloads": 2,
+      "downloads": 3,
       "platforms": {
-        "windows": 2
+        "windows": 3
       },
       "assets": [
         {
           "name": "WebRadio-1.0.6-beta.1-win-x64.exe",
           "platform": "windows",
-          "downloads": 2
+          "downloads": 3
         }
       ]
     },
@@ -546,15 +546,15 @@
       "name": "WebRadio 1.0.5",
       "publishedAt": "2026-08-07T17:37:04Z",
       "prerelease": false,
-      "downloads": 3,
+      "downloads": 4,
       "platforms": {
-        "windows": 3
+        "windows": 4
       },
       "assets": [
         {
           "name": "WebRadio-1.0.5-win-x64.exe",
           "platform": "windows",
-          "downloads": 3
+          "downloads": 4
         }
       ]
     },
