@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-12-06T11:48:34.100Z",
+  "generatedAt": "2026-12-07T13:14:03.554Z",
   "repository": "YourEliteSystems/WebRadio",
   "definition": "Counts only downloadable application packages. GitHub updater metadata, blockmaps, checksums and builder-debug files are excluded.",
-  "totalDownloads": 158,
+  "totalDownloads": 164,
   "platformDownloads": {
     "other": 6,
-    "appimage": 69,
+    "appimage": 75,
     "windows": 54,
     "arch": 29
   },
@@ -65,10 +65,10 @@
       "name": "WebRadio 1.0.7",
       "publishedAt": "2026-11-10T20:07:16Z",
       "prerelease": false,
-      "downloads": 13,
+      "downloads": 16,
       "platforms": {
         "arch": 2,
-        "appimage": 6,
+        "appimage": 9,
         "windows": 5
       },
       "assets": [
@@ -80,7 +80,7 @@
         {
           "name": "WebRadio-1.0.7-linux-x86_64.AppImage",
           "platform": "appimage",
-          "downloads": 6
+          "downloads": 9
         },
         {
           "name": "WebRadio-1.0.7-win-x64.exe",
@@ -326,10 +326,10 @@
       "name": "WebRadio 1.0.6",
       "publishedAt": "2026-09-18T18:49:43Z",
       "prerelease": false,
-      "downloads": 14,
+      "downloads": 17,
       "platforms": {
         "arch": 2,
-        "appimage": 6,
+        "appimage": 9,
         "windows": 6
       },
       "assets": [
@@ -341,7 +341,7 @@
         {
           "name": "WebRadio-1.0.6-linux-x86_64.AppImage",
           "platform": "appimage",
-          "downloads": 6
+          "downloads": 9
         },
         {
           "name": "WebRadio-1.0.6-win-x64.exe",
