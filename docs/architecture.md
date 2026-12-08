@@ -1,7 +1,7 @@
 # 📖 Architekturleitfaden für WebRadio
 
 **Version:** 3.0  
-**Gilt für:** WebRadio v1.0.7-alpha.5 und neuer
+**Gilt für:** WebRadio v1.0.8-rc.1 und neuer
 
 ---
 

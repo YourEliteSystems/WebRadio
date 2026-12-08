@@ -91,6 +91,12 @@
       "title": "Plugins",
       "subtitle": "Erweiterungen aktivieren oder deaktivieren",
       "cardTitle": "Installierte Plugins",
+      "security": {
+        "withheld": "Zurückgehaltene Rechte",
+        "grant": "Aufgeführte Rechte freigeben",
+        "granted": "Rechte freigegeben.",
+        "failed": "Rechte konnten nicht freigegeben werden."
+      },
       "empty": "Keine Plugins gefunden",
       "enable": "Aktivieren",
       "disable": "Deaktivieren",
@@ -148,6 +154,8 @@
           "added": "Neu",
           "removed": "Entfällt",
           "capabilities": "Zusätzliche Fähigkeiten",
+          "webSessionOrigins": "Neue Web-Session-Origins",
+          "externalOrigins": "Neue externe Origins",
           "confirm": "Bestätigen und aktualisieren",
           "cancel": "Abbrechen",
           "none": "Keine Änderungen"

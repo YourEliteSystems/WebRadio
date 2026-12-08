@@ -239,7 +239,7 @@ if (context.storage.has("myKey")) {
 Der Plugin-Speicher wird automatisch im userData-Verzeichnis verwaltet:
 
 ```
-userData/plugins/{pluginId}.json
+userData/plugin-data/{pluginId}.json
 ```
 
 Plugins müssen keine Pfade kennen.
@@ -256,27 +256,32 @@ Plugins müssen keine Pfade kennen.
 
 # Settings
 
-Zugriff auf globale WebRadio-Einstellungen.
+Lesezugriff auf nicht sensible WebRadio-Einstellungen. Schreibzugriffe sind
+ausschließlich im plugin-eigenen Namespace `plugin.<pluginId>.*` erlaubt.
+Globale Einstellungen (z. B. `theme`) sind für Plugins schreibgeschützt;
+Sicherheitsschlüssel (`security`, `updates`, `pluginConsents` usw.) und
+sensible Schlüssel (Tokens, Secrets, Cookies) sind weder lesbar noch schreibbar.
 
 ## settings.get(key)
 
-Liest eine globale Einstellung.
+Liest eine freigegebene globale Einstellung oder einen eigenen Wert.
 
 ```javascript
 const theme = context.settings.get("theme");
+const mine = context.settings.get("plugin.my-plugin.volume");
 ```
 
 ## settings.set(key, value)
 
-Setzt eine globale Einstellung.
+Setzt einen Wert im eigenen Namespace.
 
 ```javascript
-context.settings.set("theme", "dark");
+context.settings.set("plugin.my-plugin.theme", "dark");
 ```
 
 ## settings.has(key)
 
-Prüft ob eine Einstellung existiert.
+Prüft, ob eine freigegebene Einstellung existiert.
 
 ```javascript
 if (context.settings.has("theme")) {
@@ -286,13 +291,13 @@ if (context.settings.has("theme")) {
 
 ## settings.delete(key)
 
-Löscht eine globale Einstellung.
+Löscht einen eigenen Einstellungswert.
 
 ```javascript
-context.settings.delete("customKey");
+context.settings.delete("plugin.my-plugin.oldKey");
 ```
 
-> **Hinweis:** In WebRadio 1.0.7-alpha.5 gibt es **keine** `settings.reset()`, `settings.resetAll()` und `settings.getDefaults()` als öffentliche Plugin-API.
+> **Hinweis:** In WebRadio 1.0.8-rc.1 gibt es **keine** `settings.reset()`, `settings.resetAll()` und `settings.getDefaults()` als öffentliche Plugin-API.
 
 ### Best Practices
 
@@ -383,7 +388,7 @@ Versionsinformationen für Kompatibilitätsprüfungen.
 ```javascript
 {
   pluginAPI: "1.1.0",
-  application: "1.0.7-alpha.5"
+  application: "1.0.8-rc.1"
 }
 ```
 
@@ -595,11 +600,11 @@ Contract:
 
 ### Why there is no `window.pluginWebSessionAPI`
 
-The MediaHub reference proposes a renderer bridge under that name. WebRadio does not implement it: renderer plugin scripts from different plugins execute in the same renderer, and a global bridge would have to trust a caller-supplied plugin ID. A plugin could then act with another plugin's `web-session` capability. The operations are therefore exposed on the plugin's main-process `context`, where the manifest identity and capability set are authoritative. A plugin that needs its web session from its own renderer must relay through its main-process code and its own validated API.
+The MediaHub reference proposes a renderer bridge under that name. WebRadio does not implement a raw global bridge: each renderer plugin runs in its own sandboxed `WebContentsView`, and `context.webSession` goes through the broker using the view's WebContents identity. A caller-supplied plugin ID is never accepted as identity. Main plugins use the same broker through their utility-process host token.
 
 ---
 
-# Migration Guide (1.0.7-alpha.5)
+# Migration Guide (1.0.8-rc.1)
 
 Die Migration Guide-Beispiele zeigen die aktuelle Plugin-API-Oberfläche.
 
@@ -675,7 +680,7 @@ Das WebRadio Plugin-System besteht aus folgenden Komponenten:
   - Hot-Toggle zur Laufzeit
 
 - **PluginLoader** (`electron/core/plugins/PluginLoader.js`)
-  - Plugin-Discovery im userData/plugins Verzeichnis
+  - Plugin-Discovery im userData/plugins Verzeichnis; Plugin-Daten liegen getrennt unter userData/plugin-data
   - Manifest-Loading (unterstützt plugin.json und manifest.json)
   - Validierung
 

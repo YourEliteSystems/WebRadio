@@ -1,5 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Management APIs are exposed only to the settings window. The main-process
+// handlers independently authorize the sender; this flag is defense in depth
+// and keeps plugin scripts in the main renderer away from admin surfaces.
+const isSettingsContext = Array.isArray(process.argv) && process.argv.includes('--webradio-settings');
+
 // UPDATES API IMPLEMENTATION
 const updatesApi = {
   // Commands
@@ -62,7 +67,23 @@ updatesApi.getChannelMetadata = (channel) =>
 updatesApi.getAllChannelMetadata = () =>
     ipcRenderer.invoke("update:getAllChannelMetadata");
 
-contextBridge.exposeInMainWorld('api', {
+// Read-only update surface for the main renderer. Mutating operations
+// (check/download/install/channel/settings) belong to the trusted settings
+// window, which the main process independently enforces.
+const updatesReadApi = { ...updatesApi };
+for (const mutator of [
+  "check",
+  "download",
+  "install",
+  "setChannel",
+  "setAutoCheck",
+  "dismissLater",
+  "markNotified"
+]) {
+  delete updatesReadApi[mutator];
+}
+
+const apiBridge = {
   log: (level, context, msg) => ipcRenderer.send("log", level, context, msg),
   // FAVORITES
   getFavorites: () => ipcRenderer.invoke("favorites:get"),
@@ -78,6 +99,10 @@ contextBridge.exposeInMainWorld('api', {
   openSettings: () => ipcRenderer.send("open-settings"),
   getPlugins: () => ipcRenderer.invoke("plugins:get"),
   togglePlugin: (id, enabled) => ipcRenderer.invoke("plugins:toggle", id, enabled),
+  // Zustimmung zu weitreichenden Rechten (nur Settings-Fenster).
+  getPluginSecurity: () => ipcRenderer.invoke("plugins:security"),
+  grantPluginPermissions: (id, permissions) => ipcRenderer.invoke("plugins:grant-permissions", id, permissions),
+  revokePluginPermissions: (id, permissions) => ipcRenderer.invoke("plugins:revoke-permissions", id, permissions),
   getRendererScripts: () => ipcRenderer.invoke("plugins:getRendererScripts"),
   reloadPlugins: () => ipcRenderer.invoke("plugins:reload"),
   onPluginsChanged: (callback) => {
@@ -87,8 +112,19 @@ contextBridge.exposeInMainWorld('api', {
   },
 
   // UPDATES (Section 16 Specification)
-  updates: updatesApi
-});
+  ...(isSettingsContext ? { updates: updatesApi } : {})
+};
+
+if (!isSettingsContext) {
+  delete apiBridge.getPlugins;
+  delete apiBridge.togglePlugin;
+  delete apiBridge.reloadPlugins;
+  delete apiBridge.getPluginSecurity;
+  delete apiBridge.grantPluginPermissions;
+  delete apiBridge.revokePluginPermissions;
+}
+
+contextBridge.exposeInMainWorld('api', apiBridge);
 
 // PACKAGE API
 const packageApi = {
@@ -128,21 +164,21 @@ const packageApi = {
   }
 };
 
-contextBridge.exposeInMainWorld("packageAPI", packageApi);
+if (isSettingsContext) {
+  contextBridge.exposeInMainWorld("packageAPI", packageApi);
+}
 
 // UPDATES API (Abwärtskompatibilität für bestehende Renderer-Aufrufe)
-contextBridge.exposeInMainWorld("updatesAPI", updatesApi);
+contextBridge.exposeInMainWorld("updatesAPI", isSettingsContext ? updatesApi : updatesReadApi);
 
 // NAVIGATION API
 contextBridge.exposeInMainWorld("navigationAPI", {
+  // Read-only by design. Navigation mutations have no trustworthy renderer
+  // identity; plugins receive owner-bound context methods while their script is
+  // evaluated, and the main-process PluginAPI uses the manifest plugin id.
   getTree: () => ipcRenderer.invoke("navigation:getTree"),
   getSections: () => ipcRenderer.invoke("navigation:getSections"),
   getItems: (sectionId) => ipcRenderer.invoke("navigation:getItems", sectionId),
-  registerSection: (section, pluginId) => ipcRenderer.invoke("navigation:registerSection", section, pluginId),
-  registerItem: (item, pluginId) => ipcRenderer.invoke("navigation:registerItem", item, pluginId),
-  updateItem: (id, updates, pluginId) => ipcRenderer.invoke("navigation:updateItem", id, updates, pluginId),
-  removeItem: (id, pluginId) => ipcRenderer.invoke("navigation:removeItem", id, pluginId),
-  removeSection: (id, pluginId) => ipcRenderer.invoke("navigation:removeSection", id, pluginId),
   onUpdated: (callback) => {
     const handler = (_event, tree) => callback(tree);
     ipcRenderer.on("navigation:updated", handler);
@@ -163,13 +199,9 @@ contextBridge.exposeInMainWorld("pluginAPI", {
   getHistory: () => ipcRenderer.invoke("history:get"),
   addHistory: (entry) => ipcRenderer.invoke("history:add", entry),
 
-  // NAVIGATION – nutzt dieselben Kanäle wie window.navigationAPI
+  // NAVIGATION – read-only. Owner-bound writes are available through the
+  // renderer plugin context (context.navigation) during script evaluation.
   navigation: {
-    registerSection: (section, pluginId) => ipcRenderer.invoke("navigation:registerSection", section, pluginId),
-    registerItem: (item, pluginId) => ipcRenderer.invoke("navigation:registerItem", item, pluginId),
-    updateItem: (id, updates, pluginId) => ipcRenderer.invoke("navigation:updateItem", id, updates, pluginId),
-    removeItem: (id, pluginId) => ipcRenderer.invoke("navigation:removeItem", id, pluginId),
-    removeSection: (id, pluginId) => ipcRenderer.invoke("navigation:removeSection", id, pluginId),
     getTree: () => ipcRenderer.invoke("navigation:getTree"),
   }
 });
@@ -178,7 +210,11 @@ contextBridge.exposeInMainWorld("pluginAPI", {
 contextBridge.exposeInMainWorld("radioAPI", {
   startStream: (url, station) => ipcRenderer.invoke("radio:start", url, station),
   stopStream: () => ipcRenderer.invoke("radio:stop"),
-  onMetadata: (callback) => ipcRenderer.on("radio:metadata", (_, data) => callback(data)),
+  onMetadata: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on("radio:metadata", handler);
+    return () => ipcRenderer.removeListener("radio:metadata", handler);
+  },
   onPCM: (callback) => {
     const handler = (_event, data) => callback(data);
     ipcRenderer.on("radio:pcm", handler);
@@ -259,8 +295,10 @@ contextBridge.exposeInMainWorld("themeAPI", {
   getThemes: () => ipcRenderer.invoke("theme:get"),
   getActiveTheme: () => ipcRenderer.invoke("theme:getActive"),
   setActiveTheme: (id) => ipcRenderer.invoke("theme:setActive", id),
-  reloadThemes: () => ipcRenderer.invoke("theme:reload"),
-  openThemeFolder: () => ipcRenderer.invoke("theme:openFolder"),
+  ...(isSettingsContext ? {
+    reloadThemes: () => ipcRenderer.invoke("theme:reload"),
+    openThemeFolder: () => ipcRenderer.invoke("theme:openFolder")
+  } : {}),
   onThemeChanged: (callback) => {
     const handler = (_event, data) => callback(data);
     ipcRenderer.on("theme:changed", handler);
@@ -274,7 +312,9 @@ contextBridge.exposeInMainWorld("themeAPI", {
 });
 
 // UPDATER API (Kompatibilitätsschicht für bestehenden Renderer-Code)
-contextBridge.exposeInMainWorld("updaterAPI", {
+// Read-only außerhalb des Settings-Fensters: check/install sind privilegierte
+// App-Update-Operationen und haben keinen Platz in Plugin-Renderer-Kontexten.
+const updaterApi = {
   check: () => ipcRenderer.invoke("updater:check"),
   install: () => ipcRenderer.invoke("updater:install"),
   getVersion: () => ipcRenderer.invoke("app:version"),
@@ -283,7 +323,9 @@ contextBridge.exposeInMainWorld("updaterAPI", {
     ipcRenderer.on("updater:available", handler);
     return () => ipcRenderer.removeListener("updater:available", handler);
   }
-});
+};
+const updaterReadApi = { getVersion: updaterApi.getVersion, onUpdateAvailable: updaterApi.onUpdateAvailable };
+contextBridge.exposeInMainWorld("updaterAPI", isSettingsContext ? updaterApi : updaterReadApi);
 
 
 contextBridge.exposeInMainWorld("uiAPI", {
@@ -292,13 +334,16 @@ contextBridge.exposeInMainWorld("uiAPI", {
     }
 });
 
-// SHELL API – Ordner im Explorer öffnen
-contextBridge.exposeInMainWorld("shellAPI", {
-    openPath: (folderPath) => ipcRenderer.invoke("shell:openPath", folderPath)
-});
+// SHELL API – Ordner im Explorer öffnen (nur Settings-Fenster)
+if (isSettingsContext) {
+  contextBridge.exposeInMainWorld("shellAPI", {
+      openPath: (folderPath) => ipcRenderer.invoke("shell:openPath", folderPath)
+  });
+}
 
-// DIAGNOSTICS API
-contextBridge.exposeInMainWorld("diagnosticsAPI", {
+// DIAGNOSTICS API – enthält Log-/Crash-Löschoperationen und wird deshalb
+// ausschließlich im Settings-Fenster exponiert.
+const diagnosticsApi = {
     getHealth:           ()         => ipcRenderer.invoke("diagnostics:getHealth"),
     getSystemInfo:       ()         => ipcRenderer.invoke("diagnostics:getSystemInfo"),
     getCrashReports:     ()         => ipcRenderer.invoke("diagnostics:getCrashReports"),
@@ -313,21 +358,30 @@ contextBridge.exposeInMainWorld("diagnosticsAPI", {
     getMemory:           ()         => ipcRenderer.invoke("diagnostics:getMemory"),
     getEventBusStats:    ()         => ipcRenderer.invoke("diagnostics:getEventBusStats"),
     getBootupState:      ()         => ipcRenderer.invoke("diagnostics:getBootupState")
-});
+};
 
-// INTEGRATIONS API
-contextBridge.exposeInMainWorld("integrationsAPI", {
-    get: () => ipcRenderer.invoke("integrations:get"),
-    update: (data) => ipcRenderer.invoke("integrations:update", data)
-});
+if (isSettingsContext) {
+  contextBridge.exposeInMainWorld("diagnosticsAPI", diagnosticsApi);
+}
 
-// MEDIAHUB OAUTH API
-contextBridge.exposeInMainWorld("mediaHubAuth", {
-  status: () => ipcRenderer.invoke("mediahub:auth-status"),
-  signIn: () => ipcRenderer.invoke("mediahub:auth-sign-in"),
-  signOut: () => ipcRenderer.invoke("mediahub:auth-sign-out"),
-  search: (query) => ipcRenderer.invoke("mediahub:search", query)
-});
+// INTEGRATIONS API (nur Settings-Fenster)
+if (isSettingsContext) {
+  contextBridge.exposeInMainWorld("integrationsAPI", {
+      get: () => ipcRenderer.invoke("integrations:get"),
+      update: (data) => ipcRenderer.invoke("integrations:update", data)
+  });
+}
+
+// MEDIAHUB OAUTH API – private account data and search results are exposed
+// only to the settings window; the main process enforces the same boundary.
+if (isSettingsContext) {
+  contextBridge.exposeInMainWorld("mediaHubAuth", {
+    status: () => ipcRenderer.invoke("mediahub:auth-status"),
+    signIn: () => ipcRenderer.invoke("mediahub:auth-sign-in"),
+    signOut: () => ipcRenderer.invoke("mediahub:auth-sign-out"),
+    search: (query) => ipcRenderer.invoke("mediahub:search", query)
+  });
+}
 
 // CREDENTIALS API
 // Google Client Secret Handler wurden entfernt, da der Secret jetzt
@@ -403,19 +457,31 @@ contextBridge.exposeInMainWorld("playerAPI", {
   },
 
   // Provider-State-Reporting (Renderer-seitige Provider, z.B. MediaHub YouTube)
-  // Erlaubt Plugin-Renderer-Skripte, ihren State an den Main-Prozess zu melden.
   reportProviderState: (providerId, state) =>
     ipcRenderer.invoke("player:reportProviderState", providerId, state),
 
-  // Provider-Activation (Main-to-Renderer: aktiviere/Deaktiviere Provider)
-  // Als Funktion, nicht IPC-Handler, um kein Rendererverhalten zu brüchen
-  setActiveProvider: (id) => ipcRenderer.invoke("player:setActiveProvider", id),
-
-  // Provider Registration (nur für autorisierte Plugin-/Core-Kontexte)
-  // Normale Renderer-Komponenten sollen diese nicht verwenden
-  registerProvider: (provider) => ipcRenderer.invoke("player:registerProvider", provider),
-  unregisterProvider: (id) => ipcRenderer.invoke("player:unregisterProvider", id)
+  // Provider mutation is an administrative capability. It is not exposed to
+  // plugin scripts in the main renderer; main-process plugins use PluginAPI.
+  ...(isSettingsContext ? {
+    setActiveProvider: (id) => ipcRenderer.invoke("player:setActiveProvider", id),
+    registerProvider: (id, provider) => ipcRenderer.invoke("player:registerProvider", id, provider),
+    unregisterProvider: (id) => ipcRenderer.invoke("player:unregisterProvider", id)
+  } : {})
 });
+
+// ─────────────────────────────────────────────
+// PLUGIN VIEW HOST API (nur Hauptfenster)
+// Steuert ausschließlich Position und Sichtbarkeit der nativen
+// Plugin-WebContentsViews. Plugin-Code läuft nicht in diesem Renderer.
+// ─────────────────────────────────────────────
+if (!isSettingsContext) {
+  contextBridge.exposeInMainWorld("pluginHostAPI", {
+    activate: (route) => ipcRenderer.invoke("pluginHost:activate", route),
+    deactivate: () => ipcRenderer.invoke("pluginHost:deactivate"),
+    setBounds: (bounds) => ipcRenderer.invoke("pluginHost:set-bounds", bounds),
+    getState: () => ipcRenderer.invoke("pluginHost:get-state")
+  });
+}
 
 // ─────────────────────────────────────────────
 // PLUGIN HTTP ORIGIN API
@@ -454,7 +520,9 @@ contextBridge.exposeInMainWorld("localizationAPI", {
   initial: localizationInitial,
   getCatalogs: () => ipcRenderer.invoke("localization:get-catalogs"),
   getState: () => ipcRenderer.invoke("localization:get-state"),
-  setLanguage: (preference) => ipcRenderer.invoke("localization:set-language", preference),
+  ...(isSettingsContext ? {
+    setLanguage: (preference) => ipcRenderer.invoke("localization:set-language", preference)
+  } : {}),
   getPluginTranslations: (pluginId) => ipcRenderer.invoke("localization:get-plugin-translations", pluginId),
   getPluginCatalogs: (pluginId) => ipcRenderer.invoke("localization:get-plugin-catalogs", pluginId),
   getThemeCatalogs: (themeId) => ipcRenderer.invoke("localization:get-theme-catalogs", themeId),
@@ -473,7 +541,7 @@ contextBridge.exposeInMainWorld("localizationAPI", {
 // Prüft, lädt und installiert Plugin-Updates. Alle sicherheitsrelevanten
 // Prüfungen (HTTPS, Signatur, Prüfsumme, Plugin-ID) erfolgen im Main-Prozess.
 // ─────────────────────────────────────────────
-contextBridge.exposeInMainWorld("pluginUpdatesAPI", {
+const pluginUpdatesApi = {
   getState: () => ipcRenderer.invoke("pluginUpdates:get-state"),
   check: (options) => ipcRenderer.invoke("pluginUpdates:check", options),
   checkPlugin: (id, options) => ipcRenderer.invoke("pluginUpdates:check-plugin", id, options),
@@ -489,7 +557,11 @@ contextBridge.exposeInMainWorld("pluginUpdatesAPI", {
     ipcRenderer.on("pluginUpdates:changed", handler);
     return () => ipcRenderer.removeListener("pluginUpdates:changed", handler);
   }
-});
+};
+
+if (isSettingsContext) {
+  contextBridge.exposeInMainWorld("pluginUpdatesAPI", pluginUpdatesApi);
+}
 
 // UPDATES API (Zentral und abwärtskompatibel auf window.updatesAPI und window.updateAPI)
 // `updatesAPI` wird bereits oben exponiert (Zeile 134). Ein zweiter
@@ -497,5 +569,5 @@ contextBridge.exposeInMainWorld("pluginUpdatesAPI", {
 // ("Cannot bind an API on top of an existing property on the window object")
 // und bricht damit das gesamte Preload ab – dadurch fehlten alle danach
 // exponierten APIs. Hier bleibt ausschließlich der Alias `updateAPI`.
-contextBridge.exposeInMainWorld("updateAPI", updatesApi);
+contextBridge.exposeInMainWorld("updateAPI", isSettingsContext ? updatesApi : updatesReadApi);
 

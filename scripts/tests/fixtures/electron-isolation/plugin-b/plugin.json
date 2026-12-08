@@ -1,0 +1,10 @@
+{
+  "id": "electron-plugin-b",
+  "name": "Electron Plugin B",
+  "version": "1.0.0",
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "permissions": ["storage", "settings", "player", "events", "ui"],
+  "capabilities": ["http-origin"],
+  "externalOrigins": ["https://electron-plugin-b.example.com"]
+}

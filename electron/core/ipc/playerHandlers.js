@@ -24,6 +24,7 @@
 const { ipcMain } = require("electron");
 const playerManager = require("../player/PlayerManager");
 const LogManager    = require("../diagnostics/logging/LogManager");
+const { requireSettingsSender } = require("./ipcTrust");
 
 const logger = LogManager.getLogger("PlayerHandlers");
 
@@ -58,10 +59,27 @@ function registerPlayerHandlers(windowManager) {
     }
   };
 
+  const isMainSender = (event) => {
+    const mainWindow = getWindow();
+    if (!mainWindow || typeof mainWindow.isDestroyed === "function" && mainWindow.isDestroyed()) {
+      return false;
+    }
+    return Boolean(event && event.sender && event.sender === mainWindow.webContents);
+  };
+
+  const mainSenderDenied = (operation) => {
+    logger.warn(`${operation} abgelehnt: Sender ist nicht das Hauptfenster`);
+    return { success: false, error: { code: "PERMISSION_DENIED", message: "Operation is only allowed from the main window" } };
+  };
+
+  const settingsSenderDenied = (operation) => {
+    logger.warn(`${operation} abgelehnt: Sender ist nicht das Settings-Fenster`);
+    return { success: false, error: { code: "PERMISSION_DENIED", message: "Operation is only allowed from the settings window" } };
+  };
+
   // ─── Query ──────────────────────────────────
   ipcMain.handle(PLAYER_CHANNELS.GET_STATE, (event) => {
-    const mainWindow = getWindow();
-    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    if (!isMainSender(event)) return null;
     const state = playerManager.getState();
     return {
       ...state,
@@ -70,27 +88,32 @@ function registerPlayerHandlers(windowManager) {
   });
 
   // ─── Controls ───────────────────────────────
-  ipcMain.handle(PLAYER_CHANNELS.PLAY, async () => {
+  ipcMain.handle(PLAYER_CHANNELS.PLAY, async (event) => {
+    if (!isMainSender(event)) return mainSenderDenied("player:play");
     const result = await playerManager.play();
     return result || { success: true };
   });
 
-  ipcMain.handle(PLAYER_CHANNELS.PAUSE, async () => {
+  ipcMain.handle(PLAYER_CHANNELS.PAUSE, async (event) => {
+    if (!isMainSender(event)) return mainSenderDenied("player:pause");
     const result = await playerManager.pause();
     return result || { success: true };
   });
 
-  ipcMain.handle(PLAYER_CHANNELS.STOP, async () => {
+  ipcMain.handle(PLAYER_CHANNELS.STOP, async (event) => {
+    if (!isMainSender(event)) return mainSenderDenied("player:stop");
     const result = await playerManager.stop();
     return result || { success: true };
   });
 
-  ipcMain.handle(PLAYER_CHANNELS.TOGGLE, async () => {
+  ipcMain.handle(PLAYER_CHANNELS.TOGGLE, async (event) => {
+    if (!isMainSender(event)) return mainSenderDenied("player:toggle");
     const result = await playerManager.toggle();
     return result || { success: true };
   });
 
-  ipcMain.handle(PLAYER_CHANNELS.SET_VOLUME, async (_event, value) => {
+  ipcMain.handle(PLAYER_CHANNELS.SET_VOLUME, async (event, value) => {
+    if (!isMainSender(event)) return mainSenderDenied("player:setVolume");
     const vol = parseFloat(value);
     if (isNaN(vol)) {
       logger.warn(`setVolume: ungültiger Wert: ${value}`);
@@ -104,35 +127,41 @@ function registerPlayerHandlers(windowManager) {
     return { success: true };
   });
 
-  ipcMain.handle(PLAYER_CHANNELS.GET_VOLUME, () => {
+  ipcMain.handle(PLAYER_CHANNELS.GET_VOLUME, (event) => {
+    if (!isMainSender(event)) return null;
     return playerManager.getVolume();
   });
 
-  ipcMain.handle(PLAYER_CHANNELS.SET_MUTED, async (_event, muted) => {
+  ipcMain.handle(PLAYER_CHANNELS.SET_MUTED, async (event, muted) => {
+    if (!isMainSender(event)) return mainSenderDenied("player:setMuted");
     await playerManager.setMuted(Boolean(muted));
     return { success: true };
   });
 
-  ipcMain.handle(PLAYER_CHANNELS.TOGGLE_MUTE, async () => {
+  ipcMain.handle(PLAYER_CHANNELS.TOGGLE_MUTE, async (event) => {
+    if (!isMainSender(event)) return mainSenderDenied("player:toggleMute");
     await playerManager.toggleMute();
     return { success: true };
   });
 
   ipcMain.handle(PLAYER_CHANNELS.GET_CAPABILITIES, (event) => {
-    const mainWindow = getWindow();
-    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    if (!isMainSender(event)) return null;
     return playerManager.getCapabilities();
   });
 
   ipcMain.handle("player:getMediaCapabilities", (event) => {
-    const mainWindow = getWindow();
-    if (!mainWindow || event.sender !== mainWindow.webContents) return null;
+    if (!isMainSender(event)) return null;
     return playerManager.getMediaCapabilities();
   });
 
   // ─── Provider Registration ──────────────────
   // Registriert einen neuen Provider (nur für autorisierte Plugin-/Core-Kontexte)
-  ipcMain.handle(PLAYER_CHANNELS.REGISTER_PROVIDER, (_event, id, provider) => {
+  ipcMain.handle(PLAYER_CHANNELS.REGISTER_PROVIDER, (event, id, provider) => {
+    try {
+      requireSettingsSender(event, "player:registerProvider");
+    } catch {
+      return settingsSenderDenied("player:registerProvider");
+    }
     if (!id || typeof id !== "string") {
       logger.warn(`registerProvider: ungültige ID: ${JSON.stringify(id)}`);
       return { success: false, error: { code: "INVALID_ARGUMENT", message: "Provider-ID muss eine Zeichenkette sein" } };
@@ -142,7 +171,7 @@ function registerPlayerHandlers(windowManager) {
       return { success: false, error: { code: "INVALID_ARGUMENT", message: "Provider muss ein Objekt sein" } };
     }
     try {
-      playerManager.registerProvider(id, provider);
+      playerManager.registerProvider(id, provider, { owner: "settings" });
       return { success: true, providerId: id };
     } catch (err) {
       logger.error(`registerProvider(${id}): ${err.message}`);
@@ -150,13 +179,18 @@ function registerPlayerHandlers(windowManager) {
     }
   });
 
-  ipcMain.handle(PLAYER_CHANNELS.UNREGISTER_PROVIDER, (_event, id) => {
+  ipcMain.handle(PLAYER_CHANNELS.UNREGISTER_PROVIDER, (event, id) => {
+    try {
+      requireSettingsSender(event, "player:unregisterProvider");
+    } catch {
+      return settingsSenderDenied("player:unregisterProvider");
+    }
     if (!id || typeof id !== "string") {
       logger.warn(`unregisterProvider: ungültige ID: ${JSON.stringify(id)}`);
       return { success: false, error: { code: "INVALID_ARGUMENT", message: "Provider-ID muss eine Zeichenkette sein" } };
     }
     try {
-      playerManager.unregisterProvider(id);
+      playerManager.unregisterProvider(id, { owner: "settings" });
       return { success: true, providerId: id };
     } catch (err) {
       logger.error(`unregisterProvider(${id}): ${err.message}`);
@@ -167,7 +201,12 @@ function registerPlayerHandlers(windowManager) {
   // ─── Provider Activation ────────────────────
   // Aktiviert einen registrierten Provider als aktiven Player.
   // Nur vorhandene Provider-ID sind erlaubt (Validation im Main).
-  ipcMain.handle(PLAYER_CHANNELS.SET_ACTIVE_PROVIDER, async (_event, id) => {
+  ipcMain.handle(PLAYER_CHANNELS.SET_ACTIVE_PROVIDER, async (event, id) => {
+    try {
+      requireSettingsSender(event, "player:setActiveProvider");
+    } catch {
+      return { ok: false, error: { code: "PERMISSION_DENIED", message: "Operation is only allowed from the settings window" } };
+    }
     if (!id || typeof id !== "string") {
       logger.warn(`setActiveProvider: ungültige ID: ${JSON.stringify(id)}`);
       return { ok: false, error: { code: "INVALID_PROVIDER_ID", message: "Provider-ID muss eine Zeichenkette sein" } };
@@ -183,18 +222,53 @@ function registerPlayerHandlers(windowManager) {
   });
 
   // ─── Provider State Reporting ────────────────
-  // Renderer-seitige Provider (z.B. MediaHub YouTube IFrame) melden
-  // ihren State über diesen Channel an den Main-Prozess.
-  ipcMain.handle(PLAYER_CHANNELS.REPORT_PROVIDER_STATE, (_event, providerId, state) => {
+  // Renderer-seitige Core-Provider (MediaHub YouTube IFrame) melden ihren
+  // Status über diesen Channel. Der Kanal ist bewusst auf Core-Provider
+  // begrenzt und akzeptiert nur transportnahe Statusfelder: Ein Plugin-Skript
+  // teilt sich den Main-Renderer und darf weder den Provider eines anderen
+  // Plugins noch Titel-/Quell-Metadaten unterschieben. Plugin-Provider melden
+  // ihren State über ihre eigene Main-Prozess-API (owner-gebunden).
+  ipcMain.handle(PLAYER_CHANNELS.REPORT_PROVIDER_STATE, (event, providerId, state) => {
+    if (!isMainSender(event)) return;
     if (!providerId || typeof providerId !== "string") {
       logger.warn("reportProviderState: ungültige providerId");
-      return;
+      return { success: false, error: { code: "INVALID_PROVIDER_ID", message: "Ungültige Provider-ID" } };
     }
-    if (!state || typeof state !== "object") {
+    if (!state || typeof state !== "object" || Array.isArray(state)) {
       logger.warn(`reportProviderState(${providerId}): state muss ein Objekt sein`);
-      return;
+      return { success: false, error: { code: "INVALID_STATE", message: "State muss ein Objekt sein" } };
     }
-    playerManager.updateProviderState(providerId, state);
+
+    const owner = playerManager.getProviderOwner(providerId);
+    if (owner !== "core") {
+      logger.warn(`reportProviderState(${providerId}): Renderer-State nur für Core-Provider erlaubt`);
+      return { success: false, error: { code: "PERMISSION_DENIED", message: "Renderer-State ist nur für Core-Provider erlaubt" } };
+    }
+
+    const sanitized = {};
+    if (state.state !== undefined) {
+      const knownStates = new Set([
+        "idle", "loading", "playing", "paused", "stopped", "error", "volume-changed"
+      ]);
+      if (typeof state.state !== "string" || !knownStates.has(state.state)) {
+        return { success: false, error: { code: "INVALID_STATE", message: "Unbekannter Player-State" } };
+      }
+      sanitized.state = state.state;
+    }
+    for (const field of ["position", "duration"]) {
+      if (state[field] !== undefined) {
+        if (typeof state[field] !== "number" || !Number.isFinite(state[field]) || state[field] < 0) {
+          return { success: false, error: { code: "INVALID_STATE", message: `${field} muss eine nicht-negative Zahl sein` } };
+        }
+        sanitized[field] = state[field];
+      }
+    }
+    if (state.error !== undefined) {
+      sanitized.error = typeof state.error === "string" ? state.error : "Wiedergabefehler";
+    }
+
+    playerManager.updateProviderState(providerId, sanitized, { owner });
+    return { success: true };
   });
 
   // ─── State Push (Main → Renderer) ───────────

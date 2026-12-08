@@ -159,6 +159,15 @@
     var quitBtn      = document.getElementById('btn-quit');
     var STEP_LABELS = {
       'core-init':'Anwendung wird initialisiert\u2026',
+      'egress-lab-check':'Egress-Laborumgebung wird gepr\u00fcft\u2026',
+      'egress-blackhole':'Netzwerk-Schutz wird vorbereitet\u2026',
+      'egress-proxy-start':'Egress Proxy wird gestartet\u2026',
+      'egress-proxy-health':'Proxy-Verbindung wird gepr\u00fcft\u2026',
+      'egress-profiles':'Egress-Profile werden vorbereitet\u2026',
+      'egress-test-plugin':'Test-Plugin wird isoliert geladen\u2026',
+      'egress-assets':'Lokale Plugin-Assets werden gepr\u00fcft\u2026',
+      'egress-security-tests':'Egress-Sicherheitstests werden ausgef\u00fchrt\u2026',
+      'egress-ready':'Egress Gate ist im Labor bereit',
       'storage-init':'Speicher wird vorbereitet\u2026',
       'diagnostics-init':'Diagnose-System startet\u2026',
       'window-created':'Benutzeroberfl\u00e4che wird aufgebaut\u2026',
@@ -177,9 +186,11 @@
       'app-ready':'Bereit!'
     };
     var STEP_ORDER = [
-      'storage-init','diagnostics-init','window-created','ipc-init','navigation-init',
-      'packages-init','plugins-init','player-init','integrations-init','themes-init',
-      'shortcuts-init','tray-init','updater-init','services-init','discord-adapter-init','app-ready'
+      'egress-lab-check','storage-init','diagnostics-init','window-created','ipc-init','navigation-init',
+      'packages-init','egress-blackhole','egress-proxy-start','egress-proxy-health','egress-profiles',
+      'egress-test-plugin','egress-assets','egress-security-tests','egress-ready','plugins-init',
+      'player-init','integrations-init','themes-init','shortcuts-init','tray-init','updater-init',
+      'services-init','discord-adapter-init','app-ready'
     ];
     // Fortschritt wird ausschliesslich aus echten Bootup-Zustaenden berechnet.
     var currentProgress = 0;

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self'; media-src *; img-src * data:; frame-src https://www.youtube-nocookie.com https://www.youtube.com http://127.0.0.1:*;">
+        content="default-src 'self'; script-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self'; media-src *; img-src * data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:*; frame-src https://www.youtube-nocookie.com https://www.youtube.com http://127.0.0.1:*; object-src 'none'; base-uri 'none';">
   <title>WebRadio</title>
 
   <!-- Stylesheets (Fonts lokal gebündelt – keine externen Requests) -->
@@ -15,8 +15,9 @@
   <div id="app"></div>
   <div id="plugin-area" style="position: absolute; top: 12px; right: 150px; display: flex; gap: 8px; z-index: 9999; -webkit-app-region: no-drag;"></div>
   
-  <!-- React App Entry -->
+  <!-- React App Entry. Der Haupt-Renderer lädt keine Plugin-Skripte mehr;
+       Renderer-Plugins laufen in eigenen sandboxed WebContentsViews. Die
+       historische RendererPluginManager-Datei wird hier nicht mehr geladen. -->
   <script type="module" src="dist/renderer.js"></script>
-  <script type="module" src="plugins/RendererPluginManager.js"></script>
 </body>
 </html>

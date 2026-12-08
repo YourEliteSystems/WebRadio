@@ -1,4 +1,10 @@
-import { unregisterPluginUI, registerView, registerSlot, views } from '../ui/componentRegistry';
+import {
+  unregisterPluginUI,
+  registerView,
+  registerSlot,
+  unregisterView,
+  views
+} from '../ui/componentRegistry';
 import {
   registerSection,
   registerItem,
@@ -11,11 +17,16 @@ import {
   getNavigationTree,
   syncWithMain
 } from '../ui/navigationRegistry';
+import { pluginUIRuntime } from './ui/PluginUIRuntime';
 
 const activePlugins = new Map();
 const injectedScripts = new Map();
-// Renderer-ID → Plugin-ID (Manifest). Wird beim Laden des Renderer-Skripts
-// automatisch aus der Skript-URL abgeleitet; `hooks.pluginId` hat Vorrang.
+// Owner-ID → active renderer contexts. Contexts are revoked on teardown so a
+// plugin cannot keep mutating UI/navigation through a captured reference.
+const contextsByOwner = new Map();
+// Renderer-ID → Plugin-ID (Manifest). Wird ausschließlich aus der vom
+// Main-Prozess gelieferten Skript-Zuordnung abgeleitet; Angaben aus dem
+// Skript selbst sind nicht vertrauenswürdig.
 const rendererOwners = new Map();
 
 // Plugin-ID des Renderer-Skripts, das gerade ausgewertet wird. Modul-Skripte
@@ -34,20 +45,31 @@ let registeredDuringLoad = false;
 // macht den tatsächlichen Grund im Log sichtbar.
 let lastCspViolation = null;
 
+// Serialisiert injectScript-Aufrufe, damit `loadingPluginId` nicht durch
+// parallele Toggles/Rescans überschrieben wird.
+let scriptLoadQueue = Promise.resolve();
+
+// IPC-Listener-Unsubscriber, damit Mehrfachaufrufe keine Listener stapeln.
+let listenersRegistered = false;
+let unsubscribeToggleListener = null;
+let unsubscribePluginsChangedListener = null;
+
 function handleSecurityPolicyViolation(event) {
   if (!loadingPluginId) return;
-  const blocked = event.blockedURI || "";
-  // Nur Verstöße erfassen, die zum aktuell ladenden Plugin gehören.
-  if (blocked && !blocked.includes(`/plugins/${loadingPluginId}/`)) return;
+  const blocked = event.blockedURI || '';
+  // Plugin-URLs enthalten seit der Token-Härtung keinen Plugin-Namen mehr.
+  // Ein Verstoß wird daher dem gerade ladenden Skript zugeordnet, wenn er
+  // auf eine Plugin-Route zeigt; fremde Verstöße werden weiterhin ignoriert.
+  if (blocked && !blocked.includes('/plugins/')) return;
   lastCspViolation = {
-    directive: event.violatedDirective || event.effectiveDirective || "unbekannt",
-    effectiveDirective: event.effectiveDirective || event.violatedDirective || "unbekannt",
-    blockedURI: blocked || "unbekannt"
+    directive: event.violatedDirective || event.effectiveDirective || 'unbekannt',
+    effectiveDirective: event.effectiveDirective || event.violatedDirective || 'unbekannt',
+    blockedURI: blocked || 'unbekannt'
   };
 }
 
-if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  window.addEventListener("securitypolicyviolation", handleSecurityPolicyViolation);
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('securitypolicyviolation', handleSecurityPolicyViolation);
 }
 
 function markRegistered() {
@@ -55,40 +77,156 @@ function markRegistered() {
 }
 
 function logError(context, message) {
-  window.pluginAPI?.log("error", context, message);
+  window.pluginAPI?.log('error', context, message);
 }
 
 function logInfo(context, message) {
-  window.pluginAPI?.log("info", context, message);
+  window.pluginAPI?.log('info', context, message);
 }
 
 /**
- * Erzeugt den Kontext, den ein Renderer-Plugin in `init()` erhält.
- * Navigationseinträge (und über `renderFn` automatisch deren Ansicht)
- * gehören dem Plugin, das das Renderer-Skript registriert hat.
+ * Während ein Plugin-Skript ausgewertet wird, darf es ausschließlich eigene
+ * UI-Registrierungen vornehmen. Ohne diese Prüfung könnte ein Plugin Views,
+ * Slots oder Navigationseinträge eines anderen Plugins überschreiben oder
+ * entfernen, indem es dessen ID übergibt.
+ */
+function isForeignOwner(ownerId) {
+  return Boolean(loadingPluginId && ownerId && ownerId !== loadingPluginId);
+}
+
+function rejectForeignOwner(ownerId, operation) {
+  if (!isForeignOwner(ownerId)) return false;
+  logError(
+    'RendererPluginManager',
+    `Plugin "${loadingPluginId}" darf "${operation}" nicht für "${ownerId}" ausführen.`
+  );
+  return true;
+}
+
+/**
+ * Liefert die vertrauenswürdige Owner-ID für eine globale Mutation.
+ *
+ * Die globale Registry kann den Aufrufer nicht authentifizieren. Deshalb sind
+ * Mutationen nur während der Auswertung eines Plugin-Skripts erlaubt; dort ist
+ * `loadingPluginId` die verlässliche Identität. Nach dem Laden müssen Plugins
+ * ihre `context.ui`-/`context.navigation`-APIs verwenden, die den Owner aus dem
+ * Renderer-Kontext übernehmen. Andernfalls könnte jedes Skript im Fenster
+ * fremde Views, Slots oder Navigationseinträge überschreiben oder löschen.
+ */
+function trustedMutationOwner(providedOwner, operation) {
+  if (!loadingPluginId) {
+    logError(
+      'RendererPluginManager',
+      `"${operation}" ist nur während der Skript-Auswertung erlaubt. ` +
+      `Verwende context.ui bzw. context.navigation.`
+    );
+    return null;
+  }
+  if (providedOwner && providedOwner !== loadingPluginId) {
+    logError(
+      'RendererPluginManager',
+      `Plugin "${loadingPluginId}" darf "${operation}" nicht für "${providedOwner}" ausführen.`
+    );
+    return null;
+  }
+  return loadingPluginId;
+}
+
+/**
+ * Erzeugt den Kontext, den ein Renderer-Plugin in `init()` / `activate()` erhält.
+ * Navigationseinträge und UI-Views gehören dem Plugin, das das Renderer-Skript registriert hat.
  */
 function createRendererContext(rendererId, ownerId) {
-  return {
+  let disposed = false;
+  const guarded = (fn, fallback = false) => (...args) => {
+    if (disposed) {
+      logError('RendererPluginManager', `Context for "${ownerId}" is disposed; mutation rejected.`);
+      return fallback;
+    }
+    return fn(...args);
+  };
+
+  const context = {
     id: rendererId,
     pluginId: ownerId,
     navigation: {
-      registerSection: (sec) => registerSection(sec, ownerId),
-      registerItem: (it) => registerItem(it, ownerId),
-      updateItem: (itemId, updates) => updateItem(itemId, updates, ownerId),
-      removeItem: (itemId) => removeItem(itemId, ownerId),
-      removeSection: (secId) => removeSection(secId, ownerId)
-    }
+      registerSection: guarded((sec) => registerSection(sec, ownerId)),
+      registerItem: guarded((it) => registerItem(it, ownerId)),
+      updateItem: guarded((itemId, updates) => updateItem(itemId, updates, ownerId)),
+      removeItem: guarded((itemId) => removeItem(itemId, ownerId), false),
+      removeSection: guarded((secId) => removeSection(secId, ownerId), false)
+    },
+    ui: {
+      registerView: guarded((id, title, renderOrSpec, options = {}) =>
+        registerView(id, title, renderOrSpec, ownerId, options), false),
+      registerReactView: guarded((id, title, component, options = {}) =>
+        registerView(id, title, component, ownerId, { ...options, framework: 'react' }), false),
+      registerSlot: guarded((slotId, renderOrSpec, options = {}) =>
+        registerSlot(slotId, ownerId, renderOrSpec, options), false),
+      unregisterView: guarded((id) => unregisterView(id, ownerId), false),
+      unregisterAll: guarded(() => {
+        pluginUIRuntime.teardownPlugin(ownerId);
+        unregisterPluginUI(ownerId);
+      }),
+      getFrameworks: () => { if (disposed) return []; return pluginUIRuntime.getRegisteredFrameworks(); }
+    },
+    dispose: () => {
+      disposed = true;
+    },
+    isDisposed: () => disposed
   };
+
+  if (!contextsByOwner.has(ownerId)) contextsByOwner.set(ownerId, new Set());
+  contextsByOwner.get(ownerId).add(context);
+  return context;
+}
+
+function disposeContextsFor(ownerId) {
+  const contexts = contextsByOwner.get(ownerId);
+  if (!contexts) return;
+  for (const context of contexts) {
+    try {
+      context.dispose();
+    } catch { /* best effort */ }
+  }
+  contextsByOwner.delete(ownerId);
 }
 
 /**
  * Ermittelt die Besitzer-ID (Plugin-ID) für ein Renderer-Skript.
  */
-function resolveOwnerId(rendererId, hooks = {}) {
-  if (hooks && typeof hooks.pluginId === "string" && hooks.pluginId) {
-    return hooks.pluginId;
+function resolveOwnerId(rendererId) {
+  // Owner ausschließlich aus der Lade-Identität bzw. der vom Main-Prozess
+  // gelieferten Skript-Zuordnung ableiten. Ein vom Skript selbst gesetztes
+  // `pluginId` ist niemals vertrauenswürdig.
+  return loadingPluginId || rendererOwners.get(rendererId) || rendererId;
+}
+
+/**
+ * Prüft, ob eine Registrierung unter dieser ID erlaubt ist. Während der
+ * Skript-Auswertung darf ein Skript nur seine eigene ID registrieren; nach dem
+ * Laden darf eine bereits aktive Plugin-ID nicht mehr ersetzt werden.
+ */
+function isRegistrationIdentityRejected(id, operation) {
+  if (loadingPluginId) {
+    if (id !== loadingPluginId) {
+      logError(
+        'RendererPluginManager',
+        `${operation}: Plugin "${loadingPluginId}" darf nur seine eigene ID registrieren (versucht: "${id}").`
+      );
+      return true;
+    }
+    return false;
   }
-  return rendererOwners.get(rendererId) || rendererId;
+
+  // After script evaluation there is no trustworthy owner identity. Every
+  // global registration is rejected; plugins must use the context they receive
+  // during their own script evaluation.
+  logError(
+    'RendererPluginManager',
+    `${operation}: Registrierung außerhalb der Skript-Auswertung ist nicht erlaubt (versucht: "${id}").`
+  );
+  return true;
 }
 
 /**
@@ -102,18 +240,12 @@ function rendererIdsForPlugin(pluginId) {
   for (const [rendererId, owner] of rendererOwners) {
     if (owner === pluginId) result.add(rendererId);
   }
-  for (const [rendererId, hooks] of activePlugins) {
-    if (hooks && hooks.pluginId === pluginId) result.add(rendererId);
-  }
   return result;
 }
 
 /**
  * Prüft nach dem Laden eines Renderer-Skripts, ob alle vom Plugin
  * registrierten Navigationseinträge eine Ansicht besitzen.
- *
- * Damit wird der Fehler "Keine Ansicht für <id> registriert" sofort und
- * verständlich protokolliert statt erst beim Öffnen des Menüpunkts.
  */
 function verifyPluginViews(pluginId) {
   if (!pluginId) return;
@@ -133,9 +265,9 @@ function verifyPluginViews(pluginId) {
   if (missing.length === 0) return;
 
   logError(
-    "RendererPluginManager",
+    'RendererPluginManager',
     `Plugin ${pluginId}: Navigationseintrag ohne registrierte Ansicht: ` +
-    `${missing.map(({ item, viewId }) => `"${item.label}" (${viewId})`).join(", ")}. ` +
+    `${missing.map(({ item, viewId }) => `"${item.label}" (${viewId})`).join(', ')}. ` +
     `Das Renderer-Skript muss die Ansicht unter derselben ID registrieren ` +
     `(z.B. window.uiRegistry.registerView("${missing[0].viewId}", …) oder ` +
     `context.navigation.registerItem({ id: "${missing[0].viewId}", renderFn })).`
@@ -143,34 +275,66 @@ function verifyPluginViews(pluginId) {
 }
 
 /**
- * Räumt ein Plugin vollständig auf (Deaktivierung/Entfernung).
+ * Baut eine einzelne Renderer-Registrierung ab, ohne das zugehörige
+ * Skript-Tag zu entfernen. Wird sowohl beim Teardown als auch bei einer
+ * erneuten Registrierung derselben Plugin-ID verwendet.
+ */
+function disposeRegistration(rendererId) {
+  if (!rendererId) return false;
+
+  const hooks = activePlugins.get(rendererId);
+  const ownerId = rendererOwners.get(rendererId) || rendererId;
+  const ids = new Set([rendererId, ownerId]);
+
+  // Zuerst gemountete UI-Instanzen (React Roots, DOM-Listener) unmounten
+  for (const idToClear of ids) {
+    pluginUIRuntime.teardownPlugin(idToClear);
+    disposeContextsFor(idToClear);
+  }
+
+  if (hooks) {
+    if (typeof hooks.destroy === 'function') {
+      try {
+        hooks.destroy();
+      } catch (err) {
+        logError('RendererPluginManager', `Plugin ${rendererId} destroy error: ${err.message}`);
+      }
+    }
+    if (typeof hooks.deactivate === 'function') {
+      try {
+        hooks.deactivate({ pluginId: rendererId });
+      } catch (err) {
+        logError('RendererPluginManager', `Plugin ${rendererId} deactivation error: ${err.message}`);
+      }
+    }
+  }
+
+  activePlugins.delete(rendererId);
+  rendererOwners.delete(rendererId);
+
+  for (const idToClear of ids) {
+    unregisterPluginUI(idToClear);
+    unregisterPluginNavigation(idToClear);
+  }
+
+  return Boolean(hooks);
+}
+
+/**
+ * Räumt ein Plugin vollständig auf (Deaktivierung/Entfernung/Reload).
  */
 function teardownPlugin(pluginId) {
   const rendererIds = rendererIdsForPlugin(pluginId);
 
   for (const rendererId of rendererIds) {
-    const hooks = activePlugins.get(rendererId);
-    if (hooks && typeof hooks.destroy === "function") {
-      try {
-        hooks.destroy();
-      } catch (err) {
-        logError("RendererPluginManager", `Plugin ${rendererId} destroy error: ${err.message}`);
-      }
-    }
-    if (hooks && typeof hooks.deactivate === "function") {
-      try {
-        hooks.deactivate({ pluginId: rendererId });
-      } catch (err) {
-        logError("RendererPluginManager", `Plugin ${rendererId} deactivation error: ${err.message}`);
-      }
-    }
-    activePlugins.delete(rendererId);
-    rendererOwners.delete(rendererId);
+    disposeRegistration(rendererId);
   }
 
-  // Views/Navigation sowohl für die Plugin-ID als auch für die
+  // Views/Slots/Navigation sowohl für die Plugin-ID als auch für die
   // Renderer-IDs freigeben (IDs können je nach Plugin abweichen).
   for (const idToClear of new Set([pluginId, ...rendererIds])) {
+    disposeContextsFor(idToClear);
+    pluginUIRuntime.teardownPlugin(idToClear);
     unregisterPluginUI(idToClear);
     unregisterPluginNavigation(idToClear);
   }
@@ -183,14 +347,79 @@ function teardownPlugin(pluginId) {
 }
 
 window.uiRegistry = {
-  registerView,
-  registerSlot,
+  registerView: (id, title, renderOrSpec, ownerOrOptions, maybeOptions) => {
+    const explicitOwner =
+      typeof ownerOrOptions === 'string'
+        ? ownerOrOptions
+        : (ownerOrOptions?.ownerPluginId || ownerOrOptions?.pluginId || null);
+
+    if (!loadingPluginId) {
+      // No trustworthy owner exists after script evaluation. Anonymous global
+      // views would be impossible to attribute during cleanup.
+      logError('RendererPluginManager', 'registerView ist nur während der Skript-Auswertung erlaubt.');
+      return false;
+    }
+    if (rejectForeignOwner(explicitOwner, 'registerView')) return false;
+
+    const owner = loadingPluginId;
+    const opts =
+      typeof ownerOrOptions === 'object' && ownerOrOptions !== null
+        ? ownerOrOptions
+        : (maybeOptions || {});
+    return registerView(id, title, renderOrSpec, owner, opts);
+  },
+  registerReactView: (id, title, component, options = {}) => {
+    const explicitOwner = options?.ownerPluginId || options?.pluginId || null;
+    if (!loadingPluginId) {
+      logError('RendererPluginManager', 'registerReactView ist nur während der Skript-Auswertung erlaubt.');
+      return false;
+    }
+    if (rejectForeignOwner(explicitOwner, 'registerReactView')) return false;
+    return registerView(id, title, component, loadingPluginId, {
+      ...options,
+      framework: 'react'
+    });
+  },
+  registerSlot: (slotId, pluginId, renderOrSpec, options = {}) => {
+    const owner = trustedMutationOwner(pluginId, 'registerSlot');
+    if (!owner) return false;
+    return registerSlot(slotId, owner, renderOrSpec, options);
+  },
+  registerReactSlot: (slotId, pluginId, component, options = {}) => {
+    const owner = trustedMutationOwner(pluginId, 'registerReactSlot');
+    if (!owner) return false;
+    return registerSlot(slotId, owner, component, { ...options, framework: 'react' });
+  },
+  unregisterView: (id, pluginId = null) => {
+    if (!loadingPluginId) {
+      logError('RendererPluginManager', 'unregisterView ist nur während der Skript-Auswertung erlaubt.');
+      return false;
+    }
+    const owner = pluginId || loadingPluginId;
+    if (rejectForeignOwner(owner, 'unregisterView')) return false;
+    return unregisterView(id, owner);
+  },
   navigation: {
-    registerSection: (sec, pluginId) => registerSection(sec, pluginId),
-    registerItem: (it, pluginId) => registerItem(it, pluginId),
-    updateItem: (id, updates, pluginId) => updateItem(id, updates, pluginId),
-    removeItem: (id, pluginId) => removeItem(id, pluginId),
-    removeSection: (id, pluginId) => removeSection(id, pluginId),
+    registerSection: (sec, pluginId) => {
+      const owner = trustedMutationOwner(pluginId, 'navigation.registerSection');
+      return owner ? registerSection(sec, owner) : false;
+    },
+    registerItem: (it, pluginId) => {
+      const owner = trustedMutationOwner(pluginId, 'navigation.registerItem');
+      return owner ? registerItem(it, owner) : false;
+    },
+    updateItem: (id, updates, pluginId) => {
+      const owner = trustedMutationOwner(pluginId, 'navigation.updateItem');
+      return owner ? updateItem(id, updates, owner) : false;
+    },
+    removeItem: (id, pluginId) => {
+      const owner = trustedMutationOwner(pluginId, 'navigation.removeItem');
+      return owner ? removeItem(id, owner) : false;
+    },
+    removeSection: (id, pluginId) => {
+      const owner = trustedMutationOwner(pluginId, 'navigation.removeSection');
+      return owner ? removeSection(id, owner) : false;
+    },
     toggleSection,
     isSectionExpanded,
     getTree: getNavigationTree
@@ -199,74 +428,107 @@ window.uiRegistry = {
 
 window.registerPluginRenderer = (id, hooks = {}) => {
   if (!id) {
-    logError("RendererPluginManager", "Plugin registration failed: Missing 'id'");
+    logError('RendererPluginManager', "Plugin registration failed: Missing 'id'");
     return;
   }
 
+  if (isRegistrationIdentityRejected(id, 'registerPluginRenderer')) return;
+
   markRegistered();
 
-  // Automatische Zuordnung Renderer-ID → Plugin-ID (aus der Skript-URL).
+  // Erneute Registrierung derselben ID während der Auswertung ist idempotent:
+  // die vorherige Instanz wird deaktiviert und ihr UI-/Navigationszustand abgebaut.
+  disposeRegistration(id);
+
+  const ownerId = loadingPluginId || id;
   if (loadingPluginId && !rendererOwners.has(id)) {
     rendererOwners.set(id, loadingPluginId);
   }
 
+  if (hooks.ui) {
+    pluginUIRuntime.setPluginMeta(ownerId, { ui: hooks.ui });
+  }
+
   activePlugins.set(id, hooks);
 
-  if (hooks.init) {
+  if (typeof hooks.init === 'function') {
     try {
-       hooks.init(createRendererContext(id, resolveOwnerId(id, hooks)));
+      hooks.init(createRendererContext(id, resolveOwnerId(id)));
     } catch (err) {
-       logError("RendererPluginManager", `Plugin ${id} init error: ${err.message}`);
+      logError('RendererPluginManager', `Plugin ${id} init error: ${err.message}`);
     }
   }
 };
 
 window.registerPlugin = (plugin) => {
-  if(!plugin?.id){
-    logError("RendererPluginManager", "Plugin registration failed: Missing 'id'");
+  if (!plugin?.id) {
+    logError('RendererPluginManager', "Plugin registration failed: Missing 'id'");
     return;
   }
 
+  if (isRegistrationIdentityRejected(plugin.id, 'registerPlugin')) return;
+
   markRegistered();
 
-  // Automatische Zuordnung Renderer-ID → Plugin-ID (aus der Skript-URL).
+  // Wiederholte Initialisierung während der Auswertung ersetzt die vorherige
+  // Instanz vollständig.
+  disposeRegistration(plugin.id);
+
+  const ownerId = loadingPluginId || plugin.id;
   if (loadingPluginId && !rendererOwners.has(plugin.id)) {
     rendererOwners.set(plugin.id, loadingPluginId);
   }
 
+  if (plugin.ui) {
+    pluginUIRuntime.setPluginMeta(ownerId, { ui: plugin.ui });
+  }
+
   activePlugins.set(plugin.id, plugin);
 
-  if(typeof plugin.activate === "function"){
+  if (typeof plugin.activate === 'function') {
     try {
-      plugin.activate(createRendererContext(plugin.id, resolveOwnerId(plugin.id, plugin)));
+      plugin.activate(createRendererContext(plugin.id, resolveOwnerId(plugin.id)));
     } catch (err) {
-      logError("RendererPluginManager", `Plugin ${plugin.id} activation error: ${err.message}`);
+      logError('RendererPluginManager', `Plugin ${plugin.id} activation error: ${err.message}`);
     }
   }
 };
 
-async function loadRendererScripts(scripts, explicitId = null) {
-  // Sequentiell laden: so ist die Zuordnung Renderer-ID → Plugin-ID
-  // eindeutig und die Registrierungsreihenfolge deterministisch.
+async function loadRendererScripts(scripts, explicitId = null, options = {}) {
+  const onlyIds = options.onlyIds ? new Set(options.onlyIds) : null;
   for (const scriptUrl of scripts) {
     const entry = normalizeScriptEntry(scriptUrl);
     if (!entry) continue;
-    await injectScript(entry.url, explicitId || entry.pluginId);
+    // Seit der Token-Umstellung enthält das URL-Segment KEINE Plugin-ID mehr.
+    // Die Identität kommt primär aus dem Main-Entry. Reine Legacy-URLs mit
+    // einem Slug-Segment werden weiterhin unterstützt; ein Token (hex, 32–64)
+    // darf niemals als Plugin-ID interpretiert werden.
+    const targetId = explicitId || entry.pluginId || legacyPluginIdFromUrl(entry.url);
+    if (onlyIds && (!targetId || !onlyIds.has(targetId))) {
+      continue;
+    }
+    // Ein bereits injiziertes (ggf. noch ladendes) Skript nicht duplizieren.
+    if (targetId && injectedScripts.has(targetId)) {
+      continue;
+    }
+    if (targetId && entry.ui) {
+      pluginUIRuntime.setPluginMeta(targetId, { ui: entry.ui });
+    }
+    await injectScript(entry.url, targetId);
   }
 }
 
 /**
- * Der Main-Prozess liefert `{ url, pluginId }`, ältere Aufrufer (und Tests)
- * weiterhin reine URL-Strings. Beides wird unterstützt; die explizite
- * Plugin-ID hat Vorrang vor der Ableitung aus dem Skriptpfad, weil der
- * Ordner-/URL-Name vom Manifest abweichen kann.
+ * Der Main-Prozess liefert `{ url, pluginId, ui? }`, ältere Aufrufer (und Tests)
+ * weiterhin reine URL-Strings.
  */
 function normalizeScriptEntry(entry) {
-  if (typeof entry === "string") return { url: entry, pluginId: null };
-  if (entry && typeof entry.url === "string") {
+  if (typeof entry === 'string') return { url: entry, pluginId: null, ui: null };
+  if (entry && typeof entry.url === 'string') {
     return {
       url: entry.url,
-      pluginId: typeof entry.pluginId === "string" ? entry.pluginId : null
+      pluginId: typeof entry.pluginId === 'string' ? entry.pluginId : null,
+      ui: entry.ui || null
     };
   }
   return null;
@@ -281,68 +543,93 @@ async function loadRendererPlugins() {
       const scripts = await window.api.getRendererScripts();
       await loadRendererScripts(scripts);
     } catch (err) {
-      logError("RendererPluginManager", `Error fetching renderer scripts: ${err.message}`);
+      logError('RendererPluginManager', `Error fetching renderer scripts: ${err.message}`);
     }
   }
 
-  // Listen to live toggles
-  if (window.pluginAPI && window.pluginAPI.onPluginToggled) {
-    window.pluginAPI.onPluginToggled(async (data) => {
-      const { id, enabled } = data;
-      if (!enabled) {
-        // Destroy and remove
-        teardownPlugin(id);
-      } else {
-        // Fetch new scripts and inject if not already present
-        if (window.api && window.api.getRendererScripts) {
+  if (!listenersRegistered) {
+    listenersRegistered = true;
+
+    // Listen to live toggles
+    if (window.pluginAPI && window.pluginAPI.onPluginToggled) {
+      unsubscribeToggleListener = window.pluginAPI.onPluginToggled(async (data) => {
+        const { id, enabled } = data || {};
+        if (!id) return;
+        if (!enabled) {
+          teardownPlugin(id);
+        } else if (window.api && window.api.getRendererScripts) {
           const scripts = await window.api.getRendererScripts();
           if (!injectedScripts.has(id)) {
-            for (const rawEntry of scripts) {
-              const entry = normalizeScriptEntry(rawEntry);
-              if (!entry) continue;
-              const match = entry.url.match(/\/plugins\/([^/]+)\//);
-              const scriptId = entry.pluginId || (match ? match[1] : null);
-              if (scriptId === id) {
-                await injectScript(entry.url, id);
-              }
-            }
+            await loadRendererScripts(scripts, null, { onlyIds: [id] });
           }
         }
-      }
-    });
-  }
+      });
+    }
 
-  // Globaler Rescan: entferne Renderer-Scripte weggefallener Plugins
-  // und lade neue/geänderte Scripts nach.
-  if (window.api && window.api.onPluginsChanged) {
-    window.api.onPluginsChanged(async (result) => {
-      const removed = (result?.removed || []).concat(result?.disabled || []);
-      removed.forEach(id => teardownPlugin(id));
-
-      const toReload = (result?.added || []).concat(result?.changed || []);
-      if (toReload.length > 0 && window.api.getRendererScripts) {
-        try {
-          const scripts = await window.api.getRendererScripts();
-          await loadRendererScripts(scripts);
-        } catch (err) {
-          logError("RendererPluginManager",
-            `Error reloading renderer scripts: ${err.message}`);
+    // Globaler Rescan: entferne Renderer-Scripte weggefallener/geänderter Plugins
+    // und lade nur neue/geänderte Scripts nach.
+    if (window.api && window.api.onPluginsChanged) {
+      unsubscribePluginsChangedListener = window.api.onPluginsChanged(async (result) => {
+        const toTeardown = (result?.removed || [])
+          .concat(result?.disabled || [])
+          .concat(result?.changed || []);
+        for (const id of new Set(toTeardown)) {
+          teardownPlugin(id);
         }
-      }
-    });
+
+        const toReload = (result?.added || []).concat(result?.changed || []);
+        if (toReload.length > 0 && window.api.getRendererScripts) {
+          try {
+            const scripts = await window.api.getRendererScripts();
+            await loadRendererScripts(scripts, null, { onlyIds: toReload });
+          } catch (err) {
+            logError('RendererPluginManager', `Error reloading renderer scripts: ${err.message}`);
+          }
+        }
+      });
+    }
   }
 }
 
+function disposeRendererPlugins() {
+  if (typeof unsubscribeToggleListener === 'function') {
+    unsubscribeToggleListener();
+    unsubscribeToggleListener = null;
+  }
+  if (typeof unsubscribePluginsChangedListener === 'function') {
+    unsubscribePluginsChangedListener();
+    unsubscribePluginsChangedListener = null;
+  }
+  listenersRegistered = false;
+
+  for (const id of new Set([...activePlugins.keys(), ...injectedScripts.keys()])) {
+    teardownPlugin(id);
+  }
+  pluginUIRuntime.teardownAll();
+}
+
 function injectScript(scriptUrl, explicitId = null) {
-  const match = scriptUrl.match(/\/plugins\/([^/]+)\//);
-  const pluginId = explicitId || (match ? match[1] : null);
+  const task = scriptLoadQueue.then(() => _performInjectScript(scriptUrl, explicitId));
+  scriptLoadQueue = task.catch(() => {});
+  return task;
+}
+
+function legacyPluginIdFromUrl(scriptUrl) {
+  const match = String(scriptUrl).match(/\/plugins\/([^/]+)\//);
+  if (!match) return null;
+  const segment = match[1];
+  return /^[a-f0-9]{32,64}$/i.test(segment) ? null : segment;
+}
+
+function _performInjectScript(scriptUrl, explicitId = null) {
+  const pluginId = explicitId || legacyPluginIdFromUrl(scriptUrl);
 
   return new Promise((resolve) => {
-    const script = document.createElement("script");
-    script.type = "module";
+    const script = document.createElement('script');
+    script.type = 'module';
     // Modul-Skripte werden immer im CORS-Modus geladen; explizit gesetzt,
     // damit der lokale Plugin-HTTP-Server die Anfrage korrekt beantwortet.
-    script.crossOrigin = "anonymous";
+    script.crossOrigin = 'anonymous';
     script.src = `${scriptUrl}?t=${Date.now()}`;
 
     lastCspViolation = null;
@@ -364,14 +651,14 @@ function injectScript(scriptUrl, explicitId = null) {
     };
 
     script.onload = () => {
-      logInfo("RendererPluginManager", `Loaded renderer script: ${scriptUrl}`);
+      logInfo('RendererPluginManager', `Loaded renderer script: ${scriptUrl}`);
 
       // Unterscheidet "HTTP/Modul erfolgreich geladen" von
       // "Plugin tatsächlich registriert" – ein Skript kann vor der
       // Registrierung mit einer Exception abbrechen.
       if (loadingPluginId === pluginId && !registeredDuringLoad) {
         logError(
-          "RendererPluginManager",
+          'RendererPluginManager',
           `Renderer-Skript geladen, hat aber kein Plugin registriert: ${scriptUrl}. ` +
           `Erwartet wird window.registerPlugin({ id: "${pluginId}", … }) oder ` +
           `window.registerPluginRenderer("${pluginId}", …) während der Auswertung ` +
@@ -384,7 +671,7 @@ function injectScript(scriptUrl, explicitId = null) {
     };
 
     script.onerror = (event) => {
-      const details = (event && (event.message || event.type)) || "unbekannter Fehler";
+      const details = (event && (event.message || event.type)) || 'unbekannter Fehler';
 
       const cspHint = lastCspViolation
         ? ` CSP hat das Laden blockiert (Richtlinie "${lastCspViolation.effectiveDirective}", ` +
@@ -396,9 +683,9 @@ function injectScript(scriptUrl, explicitId = null) {
           `des PluginHttpServer.`;
 
       logError(
-        "RendererPluginManager",
+        'RendererPluginManager',
         `Failed to load renderer script: ${scriptUrl} (${details}). ` +
-        `Plugin ${pluginId || "unbekannt"} wurde nicht registriert.${cspHint}`
+        `Plugin ${pluginId || 'unbekannt'} wurde nicht registriert.${cspHint}`
       );
 
       discardFailedScript();
@@ -414,4 +701,4 @@ function injectScript(scriptUrl, explicitId = null) {
   });
 }
 
-export { loadRendererPlugins };
+export { loadRendererPlugins, teardownPlugin, disposeRendererPlugins, pluginUIRuntime };

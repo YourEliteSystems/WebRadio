@@ -1,17 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { subscribe, slots } from './componentRegistry';
+import { pluginUIRuntime } from '../plugins/ui/PluginUIRuntime';
 
 /**
- * Renders all vanilla DOM elements registered to a specific slot.
+ * Renders all plugin UI entries registered to a specific slot via PluginUIRuntime.
  */
+const EMPTY_SLOT = new Map();
+
 export default function PluginSlot({ id }) {
   const containerRef = useRef(null);
-  const [slotPlugins, setSlotPlugins] = useState(() => new Map(slots.get(id) || []));
+  // Die Registry arbeitet copy-on-write: die Map-Identität ändert sich nur, wenn
+  // genau dieser Slot geändert wurde. Fremde Registrierungen lösen kein Remount aus.
+  const [slotPlugins, setSlotPlugins] = useState(() => slots.get(id) || EMPTY_SLOT);
 
   useEffect(() => {
-    // Subscribe to registry changes
+    setSlotPlugins(slots.get(id) || EMPTY_SLOT);
     const unsubscribe = subscribe(() => {
-      setSlotPlugins(new Map(slots.get(id) || []));
+      setSlotPlugins(slots.get(id) || EMPTY_SLOT);
     });
     return unsubscribe;
   }, [id]);
@@ -20,30 +25,35 @@ export default function PluginSlot({ id }) {
     const container = containerRef.current;
     if (!container) return;
 
-    // Clear existing children
+    const mountedKeys = [];
     container.innerHTML = '';
 
-    // Render registered DOM nodes
-    slotPlugins.forEach((renderFn, pluginId) => {
-      try {
-        const node = renderFn();
-        const safePluginId = String(pluginId || '').replace(/[^a-zA-Z0-9_-]/g, '-');
-        if (node instanceof Node) {
-          const wrapper = document.createElement('div');
-          wrapper.className = `plugin-slot-item plugin-${safePluginId}`;
-          wrapper.appendChild(node);
-          container.appendChild(wrapper);
-        } else if (typeof node === 'string') {
-          const wrapper = document.createElement('div');
-          wrapper.className = `plugin-slot-item plugin-${safePluginId}`;
-          wrapper.innerHTML = node;
-          container.appendChild(wrapper);
-        }
-      } catch (err) {
-        console.error(`Error rendering plugin slot ${id} for plugin ${pluginId}:`, err);
+    slotPlugins.forEach((descriptor, pluginId) => {
+      const safePluginId = String(pluginId || '').replace(/[^a-zA-Z0-9_-]/g, '-');
+      const wrapper = document.createElement('div');
+      wrapper.className = `plugin-slot-item plugin-${safePluginId}`;
+      container.appendChild(wrapper);
+
+      const mountKey = `slot:${id}:${pluginId}`;
+      const result = pluginUIRuntime.mount(mountKey, wrapper, descriptor, {
+        pluginId,
+        slotId: id
+      });
+
+      if (!result.ok) {
+        console.error(`Error rendering plugin slot ${id} for plugin ${pluginId}:`, result.error);
       }
+      mountedKeys.push(mountKey);
     });
 
+    return () => {
+      for (const mountKey of mountedKeys) {
+        pluginUIRuntime.unmount(mountKey);
+      }
+      if (container) {
+        container.innerHTML = '';
+      }
+    };
   }, [slotPlugins, id]);
 
   if (slotPlugins.size === 0) return null;

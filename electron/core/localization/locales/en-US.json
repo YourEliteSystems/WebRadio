@@ -91,6 +91,12 @@
       "title": "Plugins",
       "subtitle": "Enable or disable extensions",
       "cardTitle": "Installed plugins",
+      "security": {
+        "withheld": "Withheld permissions",
+        "grant": "Grant listed permissions",
+        "granted": "Permissions granted.",
+        "failed": "Permissions could not be granted."
+      },
       "empty": "No plugins found",
       "enable": "Enable",
       "disable": "Disable",
@@ -148,6 +154,8 @@
           "added": "New",
           "removed": "Removed",
           "capabilities": "Additional capabilities",
+          "webSessionOrigins": "New web session origins",
+          "externalOrigins": "New external origins",
           "confirm": "Confirm and update",
           "cancel": "Cancel",
           "none": "No changes"

@@ -2,6 +2,7 @@ const { ipcMain, BrowserWindow, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const LogManager = require("../diagnostics/logging/LogManager");
+const { isSettingsSender } = require("./ipcTrust");
 
 const logger = LogManager.getLogger("WindowHandlers");
 
@@ -45,7 +46,11 @@ function registerWindowHandlers(windowManager) {
   });
 
   // ── Shell / Filesystem ────────────────────────────────────
-  ipcMain.handle("shell:openPath", async (_, folderPath) => {
+  ipcMain.handle("shell:openPath", async (event, folderPath) => {
+    if (!isSettingsSender(event)) {
+      logger.warn("shell:openPath abgelehnt: Sender ist nicht das Settings-Fenster");
+      return "Zugriff verweigert";
+    }
     if (typeof folderPath !== "string" || !folderPath.trim()) {
       logger.warn("shell:openPath abgelehnt: Ungültiger oder leerer Pfad");
       return "Ungültiger Pfad";

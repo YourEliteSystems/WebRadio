@@ -161,7 +161,10 @@ export default function App() {
           return;
         }
         if (!radioActive) {
-          await window.playerAPI.requestMediaAction(action);
+          // The preload/player IPC exposes play/pause, not a generic
+          // requestMediaAction command. Use the real Unified Player API.
+          if (action === 'play') await window.playerAPI.play();
+          else await window.playerAPI.pause();
           return;
         }
       }
@@ -216,10 +219,11 @@ export default function App() {
     const updateSession = async (state) => {
       const sequence = ++updateSequence;
       let mediaState = state;
-      try {
-        const authoritativeMediaState = await window.playerAPI.getMediaState();
-        if (authoritativeMediaState) mediaState = authoritativeMediaState;
-      } catch { /* optional media metadata query */ }
+      if (!mediaState) {
+        try {
+          mediaState = await window.playerAPI.getState();
+        } catch { /* state query is optional during shutdown */ }
+      }
       if (sequence !== updateSequence) return;
       const hasMedia = Boolean(mediaState?.source && mediaState.state !== 'idle');
       try {

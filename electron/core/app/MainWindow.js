@@ -1,10 +1,13 @@
-const { BrowserWindow } = require("electron");
+const { BrowserWindow, shell } = require("electron");
 const path = require("path");
+const { fileURLToPath } = require("url");
 const { getWindowIcon } = require("../icons");
 const LogManager = require("../diagnostics/logging/LogManager");
 const LocalizationService = require("../localization/LocalizationService");
 
 const logger = LogManager.getLogger("RendererDiagnostics");
+
+const MAIN_DOCUMENT_PATH = path.join(__dirname, "../../../renderer/index.html");
 
 /**
  * Optional, per Umgebungsvariable aktivierbare Renderer-Diagnose.
@@ -56,6 +59,107 @@ function attachRendererDiagnostics(window) {
   });
 }
 
+function normalizeMainDocumentPath(value, mainPage = MAIN_DOCUMENT_PATH) {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "file:") return null;
+    const target = path.resolve(fileURLToPath(parsed));
+    const expected = path.resolve(mainPage);
+    return process.platform === "win32"
+      ? target.toLowerCase() === expected.toLowerCase()
+      : target === expected;
+  } catch {
+    return null;
+  }
+}
+
+function isMainDocumentUrl(value, mainPage = MAIN_DOCUMENT_PATH) {
+  return normalizeMainDocumentPath(value, mainPage) === true;
+}
+
+function parseExternalHttpUrl(value) {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  try {
+    const parsed = new URL(value);
+    // Only normal web navigation is handed to the operating system. Custom
+    // schemes (file:, smb:, mailto:, ms-msdt:, …) are never forwarded: they
+    // would launch arbitrary protocol handlers from a privileged renderer.
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function openExternalHttpUrl(value, openExternal) {
+  const parsed = parseExternalHttpUrl(value);
+  if (!parsed) return false;
+  try {
+    if (typeof openExternal === "function") {
+      openExternal(parsed.href);
+    } else {
+      shell.openExternal(parsed.href);
+    }
+    return true;
+  } catch (err) {
+    logger.warn(`Externer Link konnte nicht geöffnet werden: ${err.message}`);
+    return false;
+  }
+}
+
+/**
+ * Härtet ein Anwendungsfenster gegen Dokument-Navigation und Popups.
+ *
+ * Das Hauptfenster trägt das vollständige Preload. Es darf deshalb niemals
+ * ein fremdes Dokument laden. Gleichzeitig bleiben die legitimen Wege für
+ * externe Inhalte erhalten:
+ *
+ *   - normale Weblinks werden im Systembrowser geöffnet
+ *   - YouTube/eingebettete Medien laufen als iframe im Renderer und lösen
+ *     keine Top-Level-Navigation aus
+ *   - Plugins mit `web-session` erhalten einen eigenen sandboxed
+ *     WebContentsView mit eigener Partition und Origin-Allowlist
+ *
+ * Ein `window.open()` aus dem Renderer wird nie zu einem neuen privilegierten
+ * Fenster: es wird verworfen und, sofern es eine HTTP(S)-URL ist, im
+ * Systembrowser geöffnet.
+ */
+function installNavigationGuards(window, options = {}) {
+  const contents = window && window.webContents;
+  if (!contents || typeof contents.on !== "function") return;
+
+  const mainPage = options.mainPage || MAIN_DOCUMENT_PATH;
+  const openExternal = typeof options.openExternal === "function"
+    ? options.openExternal
+    : null;
+
+  contents.on("will-navigate", (event, navigationUrl) => {
+    if (isMainDocumentUrl(navigationUrl, mainPage)) return;
+    event.preventDefault();
+    if (!openExternalHttpUrl(navigationUrl, openExternal)) {
+      logger.warn(`Hauptfenster-Navigation blockiert: ${navigationUrl}`);
+    }
+  });
+
+  contents.on("will-redirect", (event, navigationUrl) => {
+    if (isMainDocumentUrl(navigationUrl, mainPage)) return;
+    event.preventDefault();
+    // Redirects are not user clicks; do not turn them into browser launches.
+    logger.warn(`Hauptfenster-Redirect blockiert: ${navigationUrl}`);
+  });
+
+  if (typeof contents.setWindowOpenHandler === "function") {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (!openExternalHttpUrl(url, openExternal)) {
+        logger.warn(`Hauptfenster-Popup blockiert: ${url}`);
+      }
+      return { action: "deny" };
+    });
+  }
+}
+
 function createMainWindow(isDev) {
   // Icon aus zentraler Icon-Verwaltung beziehen
   const iconPath = getWindowIcon();
@@ -80,14 +184,16 @@ function createMainWindow(isDev) {
   });
 
   attachRendererDiagnostics(window);
+  installNavigationGuards(window, { mainPage: MAIN_DOCUMENT_PATH });
 
-  window.loadFile(
-    path.join(__dirname, "../../../renderer/index.html")
-  );
+  window.loadFile(MAIN_DOCUMENT_PATH);
 
   return window;
 }
 
 module.exports = {
-  createMainWindow
+  createMainWindow,
+  installNavigationGuards,
+  isMainDocumentUrl,
+  MAIN_DOCUMENT_PATH
 };

@@ -1,0 +1,14 @@
+{
+  "id": "emerald",
+  "name": "Emerald",
+  "version": "1.0.0",
+  "author": "WebRadio",
+  "description": "Dunkle Oberflächen mit eleganten Smaragdgrün-Akzenten.",
+  "css": "style.css",
+  "keywords": [
+    "dark",
+    "emerald",
+    "green",
+    "elegant"
+  ]
+}

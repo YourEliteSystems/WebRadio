@@ -2,6 +2,7 @@
 
 const crypto = require("crypto");
 const { session: electronSession, WebContentsView } = require("electron");
+const { isPrivateHostname, resolvePublicAddress } = require("../../plugins/isolation/PluginNetworkPolicy");
 
 const SESSION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const COMMANDS = new Set(["play", "pause", "stop", "seek", "setVolume"]);
@@ -11,7 +12,18 @@ const MAX_TEXT_LENGTH = 512;
 // Nur diese Schemata dürfen aus einer Web-Sitzung heraus geladen werden.
 // Subressourcen bleiben der normalen Web-Security überlassen; Navigation und
 // Popups werden separat auf die deklarierten Origins begrenzt.
-const ALLOWED_REQUEST_PROTOCOLS = new Set(["https:", "wss:", "data:", "blob:"]);
+
+const STRICT_RESOURCE_TYPES = Object.freeze({
+  navigation: new Set(["mainFrame", "main_frame"]),
+  iframe: new Set(["subFrame", "sub_frame"]),
+  image: new Set(["image"]),
+  media: new Set(["media"]),
+  websocket: new Set(["webSocket", "websocket"])
+});
+
+// Inline-Daten sind keine Netzwerk-Origin, aber auch keine allgemeine
+// Ausführungserlaubnis. Script-/Frame-/XHR-Kontexte bleiben ausgeschlossen.
+const INLINE_RESOURCE_TYPES = new Set(["", "image", "media", "font", "style", "other"]);
 
 function normalizeOrigin(value) {
   if (typeof value !== "string" || value.trim() !== value) return null;
@@ -23,6 +35,19 @@ function normalizeOrigin(value) {
     // und nicht-standardkonforme Hosts werden für Origins ausdrücklich
     // abgelehnt, damit keine Origin-Familie freigegeben wird.
     if (!parsed.hostname || parsed.hostname.includes("*") || parsed.hostname.includes("_")) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeLabOrigin(value) {
+  if (typeof value !== "string") return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" || parsed.username || parsed.password) return null;
+    if (parsed.pathname !== "/" || parsed.search || parsed.hash) return null;
+    if (!["127.0.0.1", "[::1]"].includes(parsed.hostname)) return null;
     return parsed.origin;
   } catch {
     return null;
@@ -77,13 +102,38 @@ class PluginWebSessionManager {
     this.sessions = new Map();
     this.configuredSessions = new WeakSet();
     this.visibleKey = null;
+    this.egress = null;
+    this.dnsLookup = typeof options.lookup === "function" ? options.lookup : null;
   }
 
   setWindowManager(windowManager) {
     this.windowManager = windowManager || null;
   }
 
-  create(pluginId, manifestOrigins, options = {}) {
+  /**
+   * Bindet WebSessions an die zentrale Egress-Registry. Der Aufruf ist im
+   * Produktivstart verpflichtend; ohne Egress-Profil kann keine WebSession
+   * mit externem Inhalt erzeugt oder geladen werden (Fail-Closed).
+   */
+  configureEgress(options = {}) {
+    if (!options.registry || typeof options.registry.registerWebContents !== "function") {
+      throw new Error("WebSession-Egress benötigt eine PluginEgressRegistry.");
+    }
+    const labTargetOrigins = (Array.isArray(options.labTargetOrigins) ? options.labTargetOrigins : [])
+      .map(normalizeLabOrigin)
+      .filter(Boolean);
+    this.egress = {
+      registry: options.registry,
+      labTargetOrigins: [...new Set(labTargetOrigins)]
+    };
+    return true;
+  }
+
+  disableEgress() {
+    this.egress = null;
+  }
+
+  create(pluginId, manifestOrigins, options = {}, policy = null) {
     const allowedKeys = ["pluginId", "sessionId", "origin", "partition"];
     if (Object.keys(options).some((key) => !allowedKeys.includes(key)) || options.pluginId !== pluginId) {
       throw this._error("INVALID_ARGUMENT", "Die Session muss zu genau diesem Plugin gehören und darf nur dokumentierte Felder enthalten.");
@@ -94,16 +144,38 @@ class PluginWebSessionManager {
       throw this._error("INVALID_ARGUMENT", "Plugin- und Session-ID sind ungültig.");
     }
 
-    const allowedOrigins = this._normalizeAllowedOrigins(manifestOrigins);
-    if (!allowedOrigins.length) {
+    // Ohne Registry und aufgelöste Policy gibt es keinen sicheren
+    // Netzwerkweg. Es existiert bewusst kein DIRECT-Fallback.
+    if (!this.egress) {
+      throw this._error("EGRESS_REQUIRED", "WebSessions benötigen ein aktives Egress-Profil.");
+    }
+    if (!policy || policy.pluginId !== pluginId) {
+      throw this._error("EGRESS_POLICY_REQUIRED", "WebSession-Egress benötigt die aufgelöste Plugin-Policy.");
+    }
+
+    const labOrigins = this.egress?.labTargetOrigins || [];
+    const allowedOrigins = this._normalizeAllowedOrigins(
+      (Array.isArray(manifestOrigins) ? manifestOrigins : [])
+        .filter((value) => !labOrigins.includes(value))
+    );
+    if (!allowedOrigins.length && !labOrigins.length) {
       throw this._error("ORIGINS_REQUIRED", "Das Manifest muss mindestens eine HTTPS-Origin deklarieren.");
     }
 
-    const normalizedOrigin = normalizeOrigin(origin);
-    if (!normalizedOrigin || !allowedOrigins.includes(normalizedOrigin)) {
+    // OAuth-Seiten sind Top-Level-Navigationen, aber keine allgemeinen
+    // WebSession-Origins. Sie werden nur aus der bereits aufgelösten Policy
+    // übernommen, nie aus einem Renderer-Aufruf.
+    const oauthOrigins = [...new Set(
+      (Array.isArray(policy?.webSessionOauthOrigins) ? policy.webSessionOauthOrigins : [])
+        .map(normalizeOrigin)
+        .filter(Boolean)
+    )];
+    const navigationOrigins = [...new Set([...allowedOrigins, ...oauthOrigins])];
+
+    const normalizedOrigin = normalizeOrigin(origin) || normalizeLabOrigin(origin);
+    if (!normalizedOrigin || ![...navigationOrigins, ...labOrigins].includes(normalizedOrigin)) {
       throw this._error("ORIGIN_NOT_ALLOWED", "Die angeforderte Origin ist nicht im Plugin-Manifest freigegeben.");
     }
-
     const expectedPartition = partitionFor(pluginId, sessionId);
     if (partition !== undefined && partition !== expectedPartition) {
       throw this._error("INVALID_PARTITION", "Die Partition wird vom Core verwaltet und stimmt nicht überein.");
@@ -112,12 +184,25 @@ class PluginWebSessionManager {
     const key = sessionKey(pluginId, sessionId);
     const existing = this.sessions.get(key);
     if (existing) {
+      const signature = this._policySignature(policy);
+      if (existing.egressPolicySignature !== signature) {
+        // Eine geänderte Policy ist eine Rechteänderung. Die alte Sitzung darf
+        // nicht mit ihren alten Origins weiterlaufen; sie wird fail-closed
+        // beendet und muss vom Core neu aufgebaut werden. Das gilt auch ohne
+        // Egress-Proxy, damit ein entzogenes Recht nicht in der alten
+        // WebSession weiterlebt.
+        this._disposeEntry(existing);
+        this.sessions.delete(key);
+        throw this._error("POLICY_CHANGED", "Die Plugin-Policy hat sich geändert. Die Web-Sitzung wurde beendet.");
+      }
       if (!existing.allowedOrigins.includes(normalizedOrigin)) {
         throw this._error("ORIGIN_NOT_ALLOWED", "Die Origin ist für diese bestehende Sitzung nicht freigegeben.");
       }
       const sameOriginPolicy = existing.allowedOrigins.length === allowedOrigins.length &&
         existing.allowedOrigins.every((item) => allowedOrigins.includes(item));
-      if (!sameOriginPolicy) {
+      const sameOauthPolicy = existing.oauthOrigins.length === oauthOrigins.length &&
+        existing.oauthOrigins.every((item) => oauthOrigins.includes(item));
+      if (!sameOriginPolicy || !sameOauthPolicy) {
         throw this._error("ORIGIN_POLICY_CHANGED", "Die freigegebenen Origins haben sich geändert. Zerstöre die alte Sitzung und erstelle sie erneut.");
       }
       return this.getState(pluginId, sessionId);
@@ -149,6 +234,9 @@ class PluginWebSessionManager {
       sessionId,
       partition: expectedPartition,
       allowedOrigins,
+      oauthOrigins,
+      navigationOrigins,
+      labOrigins,
       origin: normalizedOrigin,
       view,
       webSession: persistentSession,
@@ -167,6 +255,12 @@ class PluginWebSessionManager {
       pollTimer: null,
       refreshSequence: 0,
       lastEmittedState: null,
+      egressPolicy: policy,
+      egressPolicySignature: this._policySignature(policy),
+      egressReadyPromise: null,
+      egressProfileId: null,
+      egressBlocked: false,
+      egressError: null,
       destroyed: false
     };
 
@@ -174,6 +268,7 @@ class PluginWebSessionManager {
     try {
       this._configureSession(entry);
       this._configureContents(entry);
+      if (this.egress) this._prepareEgress(entry);
       this._startPolling(entry);
       this._emitState(entry);
       return this.getState(pluginId, sessionId);
@@ -184,6 +279,82 @@ class PluginWebSessionManager {
     }
   }
 
+  _prepareEgress(entry) {
+    const registry = this.egress?.registry;
+    if (!registry) return;
+    const session = entry.webSession;
+    try {
+      if (!registry.bindSessionPartition?.(session, entry.partition)) {
+        throw new Error("Session-Partition konnte nicht gebunden werden");
+      }
+    } catch (error) {
+      entry.egressBlocked = true;
+      entry.egressError = error.message;
+      entry.state = "error";
+      this._emitError(entry, "EGRESS_NOT_READY", "Die Web-Sitzung konnte kein sicheres Egress-Profil erhalten.");
+      try {
+        if (!entry.view.webContents.isDestroyed?.()) entry.view.webContents.close();
+      } catch { /* best effort */ }
+      return;
+    }
+
+    entry.egressReadyPromise = Promise.resolve().then(async () => {
+      const profile = await registry.registerWebContents(
+        session,
+        entry.view.webContents.id,
+        entry.pluginId,
+        entry.egressPolicy,
+        { webSession: true }
+      );
+      entry.egressProfileId = profile.id;
+      const current = registry.getProfileForWebContents(entry.view.webContents.id);
+      if (!current || current.state !== "ready") {
+        throw new Error("Egress-Profil ist nicht READY");
+      }
+      return profile;
+    }).catch((error) => {
+      entry.egressBlocked = true;
+      entry.egressError = error.message;
+      entry.state = "error";
+      this._emitError(entry, "EGRESS_NOT_READY", "Die Web-Sitzung konnte kein sicheres Egress-Profil erhalten.");
+      try {
+        if (!entry.view.webContents.isDestroyed?.()) entry.view.webContents.close();
+      } catch { /* best effort */ }
+      throw error;
+    });
+    entry.egressReadyPromise.catch(() => {});
+  }
+
+  async _awaitEgress(entry, targetUrl) {
+    if (!this.egress) {
+      throw this._error("EGRESS_NOT_READY", "WebSessions benötigen ein aktives Egress-Profil.");
+    }
+    if (entry.egressBlocked) {
+      throw this._error("EGRESS_NOT_READY", entry.egressError || "Web-Session-Egress ist blockiert.");
+    }
+    try {
+      await entry.egressReadyPromise;
+      const registry = this.egress.registry;
+      const profile = registry.getProfileForWebContents(entry.view.webContents.id);
+      if (!profile || profile.state !== "ready") throw new Error("Profil nicht READY");
+      const resolved = await entry.webSession.resolveProxy(targetUrl);
+      const match = /^PROXY\s+127\.0\.0\.1:(\d+)$/i.exec(String(resolved).trim());
+      if (!match || !Number.isInteger(profile.port) || Number(match[1]) !== profile.port) {
+        throw new Error("resolveProxy liefert nicht den exakten Profil-Proxy");
+      }
+      return profile;
+    } catch (error) {
+      entry.egressBlocked = true;
+      entry.egressError = error.message;
+      entry.state = "error";
+      try {
+        if (entry.egressProfileId) await this.egress.registry.blockProfile(entry.egressProfileId, "WEBSESSION_EGRESS_FAILED");
+      } catch { /* best effort */ }
+      this._emitError(entry, "EGRESS_NOT_READY", "Die Web-Sitzung ist ohne sicheres Egress-Profil nicht nutzbar.");
+      throw this._error("EGRESS_NOT_READY", "Die Web-Sitzung ist ohne sicheres Egress-Profil nicht nutzbar.", error);
+    }
+  }
+
   openLogin(pluginId, sessionId) {
     const entry = this._requireSession(pluginId, sessionId);
     return this.load(pluginId, sessionId, `${entry.origin}/`);
@@ -191,13 +362,20 @@ class PluginWebSessionManager {
 
   async load(pluginId, sessionId, targetUrl) {
     const entry = this._requireSession(pluginId, sessionId);
-    const url = this._validateUrl(entry, targetUrl);
+    if (!this._isResourceAllowed(entry, targetUrl, "mainFrame")) {
+      throw this._error("ORIGIN_NOT_ALLOWED", "Die URL ist keine freigegebene HTTPS-Origin.");
+    }
+    const url = new URL(targetUrl);
     try {
+      await this._awaitEgress(entry, url.href);
       entry.state = "loading";
       this._emitState(entry);
       await entry.view.webContents.loadURL(url.href);
       return { success: true };
-    } catch {
+    } catch (error) {
+      if (error?.code === "EGRESS_NOT_READY") {
+        return { success: false, error: { code: error.code, message: error.message } };
+      }
       this._emitError(entry, "LOAD_FAILED", "Die Web-Sitzung konnte die angeforderte Seite nicht laden.");
       return { success: false, error: { code: "LOAD_FAILED", message: "Die Web-Sitzung konnte die angeforderte Seite nicht laden." } };
     }
@@ -282,13 +460,18 @@ class PluginWebSessionManager {
     return { success: true };
   }
 
-  reload(pluginId, sessionId) {
+  async reload(pluginId, sessionId) {
     const entry = this._requireSession(pluginId, sessionId);
     if (!entry.view.webContents.getURL()) {
       return { success: false, error: { code: "NO_PAGE", message: "Für diese Sitzung ist keine Seite geladen." } };
     }
-    entry.view.webContents.reload();
-    return { success: true };
+    try {
+      await this._awaitEgress(entry, entry.view.webContents.getURL());
+      entry.view.webContents.reload();
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: { code: error.code || "EGRESS_NOT_READY", message: error.message } };
+    }
   }
 
   destroy(pluginId, sessionId) {
@@ -308,6 +491,30 @@ class PluginWebSessionManager {
 
   onError(pluginId, sessionId, listener) {
     return this._subscribe(pluginId, sessionId, "onError", listener);
+  }
+
+  /**
+   * Beendet alle WebSessions eines Plugins. Die WebContentsViews, Listener
+   * und Polling-Timer werden freigegeben. Bei `clearData` werden zusätzlich
+   * persistente Cookies/Cache der Plugin-Partition gelöscht (Entfernen).
+   */
+  destroyPlugin(pluginId, options = {}) {
+    const entries = [...this.sessions.values()].filter((entry) => entry.pluginId === pluginId);
+    if (entries.length === 0) return true;
+    for (const entry of entries) {
+      this._disposeEntry(entry);
+      this.sessions.delete(entry.key);
+      if (this.visibleKey === entry.key) this.visibleKey = null;
+    }
+    if (options.clearData === true) {
+      for (const entry of entries) {
+        try {
+          Promise.resolve(entry.webSession?.clearStorageData?.()).catch(() => {});
+          Promise.resolve(entry.webSession?.clearCache?.()).catch(() => {});
+        } catch { /* session already gone */ }
+      }
+    }
+    return true;
   }
 
   hidePlugin(pluginId) {
@@ -346,17 +553,85 @@ class PluginWebSessionManager {
       const activeEntry = this.sessions.get(entry.key);
       let allowed = false;
       try {
-        const requestUrl = new URL(details.url);
-        // Datei-, FTP- und beliebige Custom-Protokolle bleiben gesperrt.
-        // Innerhalb der Sitzungsseite gelten für Subressourcen die normalen
-        // Web-Security-Regeln; eine zusätzliche Origin-Allowlist würde reale
-        // Login- und Medien-CDNs blockieren. Top-Level-Navigation, Frames,
-        // Popups und Downloads werden separat kontrolliert.
-        allowed = Boolean(activeEntry) && !activeEntry.destroyed &&
-          ALLOWED_REQUEST_PROTOCOLS.has(requestUrl.protocol);
+        // Die typgebundene Policy gilt ohne Ausnahme auch im Normalbetrieb
+        // ohne Egress-Proxy. Es gibt keinen pauschalen HTTPS/WSS-Fallback:
+        // jede Art wird gegen die exakten WebSession-/Capability-Mengen
+        // geprüft. Ohne aufgelöste Policy bleibt nur die Manifest-Origin-
+        // menge; alles andere ist fail-closed.
+        allowed = Boolean(activeEntry) &&
+          this._isResourceAllowed(activeEntry, details.url, details.resourceType);
       } catch { /* malformed and unknown schemes are blocked */ }
       callback({ cancel: !allowed });
     });
+  }
+
+  _resourceOriginSets(entry) {
+    if (!entry) return null;
+    // Ohne aufgelöste Isolation-Policy (ältere Aufrufer) ist die exakte
+    // Manifest-Origin-Menge die einzige Basis. Das ist bewusst wesentlich
+    // enger als die frühere allgemeine HTTPS/WSS-Freigabe; optionale
+    // Ressourcen-Origins müssen deklariert und aufgelöst werden.
+    const policy = entry.egressPolicy || {
+      webSessionOrigins: entry.allowedOrigins || [],
+      webSessionOauthOrigins: entry.oauthOrigins || []
+    };
+    const lab = entry.labOrigins || [];
+    const labWs = lab.map((origin) => origin.replace(/^http:/, "ws:"));
+    // OAuth-Origins sind ausschließlich Top-Level-Navigationen. Sie dürfen
+    // nicht automatisch als Script-/XHR-/Iframe-/Bild-/Medienziel gelten.
+    const base = new Set([
+      ...(policy.webSessionOrigins || []),
+      ...lab
+    ]);
+    const navigation = new Set([
+      ...base,
+      ...(policy.webSessionOauthOrigins || [])
+    ]);
+    return {
+      base,
+      navigation,
+      iframe: new Set([...base, ...(policy.webSessionIframeOrigins || [])]),
+      image: new Set([...base, ...(policy.webSessionImageOrigins || [])]),
+      media: new Set([...base, ...(policy.webSessionMediaOrigins || [])]),
+      websocket: new Set([
+        ...(policy.webSessionWebsocketOrigins || []),
+        ...labWs
+      ]),
+      lab,
+      labWs
+    };
+  }
+
+  _strictRequestAllowed(entry, details) {
+    return this._isResourceAllowed(entry, details?.url, details?.resourceType);
+  }
+
+  _isResourceAllowed(entry, value, resourceType) {
+    if (!entry || entry.destroyed || entry.egressBlocked) return false;
+    const sets = this._resourceOriginSets(entry);
+    if (!sets) return false;
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch {
+      return false;
+    }
+    if (parsed.username || parsed.password) return false;
+    const type = String(resourceType || "").toLowerCase();
+    const isNavigation = type === "mainframe" || type === "main_frame";
+    if (parsed.protocol === "data:" || parsed.protocol === "blob:") {
+      return !isNavigation && INLINE_RESOURCE_TYPES.has(type);
+    }
+    const isLab = sets.lab.includes(parsed.origin) || sets.labWs.includes(parsed.origin);
+    if (!["https:", "wss:"].includes(parsed.protocol) && !isLab) return false;
+    if (!isLab && isPrivateHostname(parsed.hostname)) return false;
+    let allowed = sets.base;
+    if (isNavigation) allowed = sets.navigation;
+    else if (STRICT_RESOURCE_TYPES.websocket.has(resourceType)) allowed = sets.websocket;
+    else if (STRICT_RESOURCE_TYPES.image.has(resourceType)) allowed = sets.image;
+    else if (STRICT_RESOURCE_TYPES.media.has(resourceType)) allowed = sets.media;
+    else if (STRICT_RESOURCE_TYPES.iframe.has(resourceType)) allowed = sets.iframe;
+    return allowed.has(parsed.origin);
   }
 
   _configureContents(entry) {
@@ -366,12 +641,15 @@ class PluginWebSessionManager {
 
     const checkNavigation = (event, details) => {
       const url = details?.url || details;
-      const parsed = this._validateUrl(entry, url, false, true);
-      if (!parsed) {
+      // Auch ohne Egress gilt exakt dieselbe typgebundene Entscheidung.
+      // OAuth-Origins sind ausschließlich Navigation und keine Frames.
+      const allowed = this._isResourceAllowed(entry, url, "mainFrame");
+      if (!allowed) {
         event.preventDefault();
         this._emitError(entry, "NAVIGATION_BLOCKED", "Die Navigation wurde durch die Origin-Regel blockiert.");
         return;
       }
+      const parsed = new URL(url);
       if (parsed.origin !== entry.origin) {
         const safeUrl = `${parsed.origin}${parsed.pathname}`;
         for (const callback of entry.onNavigationRequired) {
@@ -385,14 +663,16 @@ class PluginWebSessionManager {
     contents.on("will-redirect", checkNavigation);
     contents.on("will-frame-navigate", (event, details) => {
       const url = details?.url || details;
-      if (!this._validateUrl(entry, url, false, true)) {
+      const allowed = this._isResourceAllowed(entry, url, "subFrame");
+      if (!allowed) {
         event.preventDefault();
         this._emitError(entry, "NAVIGATION_BLOCKED", "Die Frame-Navigation wurde durch die Origin-Regel blockiert.");
       }
     });
     contents.on("did-navigate", (_event, url) => {
-      const parsed = this._validateUrl(entry, url, false);
-      if (parsed) entry.origin = parsed.origin;
+      if (this._isResourceAllowed(entry, url, "mainFrame")) {
+        entry.origin = new URL(url).origin;
+      }
       entry.state = "paused";
       entry.audible = false;
       this._clearMediaState(entry);
@@ -435,6 +715,10 @@ class PluginWebSessionManager {
       // erhalten; ein erneutes `create` baut die Ansicht neu auf.
       if (this.sessions.get(entry.key) === entry) this.sessions.delete(entry.key);
       if (this.visibleKey === entry.key) this.visibleKey = null;
+      // Ein unerwartet zerstörtes WebContents darf kein READY-Profil und
+      // keinen offenen Proxy-Port zurücklassen. Die Registry blockiert das
+      // Profil; ein explizites destroy() bleibt idempotent.
+      this._releaseEgress(entry);
     });
   }
 
@@ -445,18 +729,6 @@ class PluginWebSessionManager {
     if (Object.keys(command).length !== 1 || Object.keys(command)[0] !== "type") {
       throw this._error("INVALID_COMMAND", "Die Referenz definiert keine zusätzlichen Felder für Medienbefehle.");
     }
-  }
-
-  _validateUrl(entry, value, throwOnError = true, allowDeclaredOrigin = false) {
-    let parsed = null;
-    try {
-      if (typeof value === "string") parsed = new URL(value);
-    } catch { /* invalid URL */ }
-    const valid = parsed && parsed.protocol === "https:" && !parsed.username && !parsed.password && entry.allowedOrigins.includes(parsed.origin) &&
-      (throwOnError || allowDeclaredOrigin || parsed.origin === entry.origin);
-    if (valid) return parsed;
-    if (!throwOnError) return null;
-    throw this._error("ORIGIN_NOT_ALLOWED", "Die URL ist keine freigegebene HTTPS-Origin.");
   }
 
   _normalizeAllowedOrigins(origins) {
@@ -470,6 +742,11 @@ class PluginWebSessionManager {
       if (!normalized.includes(origin)) normalized.push(origin);
     }
     return normalized;
+  }
+
+  _policySignature(policy) {
+    if (!policy) return "";
+    try { return JSON.stringify(policy); } catch { return ""; }
   }
 
   _validateBounds(window, bounds) {
@@ -606,10 +883,19 @@ class PluginWebSessionManager {
     entry.onState.clear();
     entry.onNavigationRequired.clear();
     entry.onError.clear();
+    this._releaseEgress(entry);
     try {
       if (!entry.view.webContents.isDestroyed?.()) entry.view.webContents.close();
     } catch { /* shutdown cleanup */ }
     entry.destroyed = true;
+  }
+
+  _releaseEgress(entry) {
+    if (!entry || entry.egressReleased) return;
+    entry.egressReleased = true;
+    if (!this.egress?.registry || !entry.view?.webContents?.id) return;
+    const id = entry.view.webContents.id;
+    Promise.resolve(this.egress.registry.unregisterWebContents(id)).catch(() => {});
   }
 
   _requireSession(pluginId, sessionId) {
@@ -642,6 +928,35 @@ module.exports.validateManifest = function validateManifest(manifest) {
   for (const origin of manifest.webSessionOrigins) {
     if (typeof origin !== "string" || normalizeOrigin(origin) !== origin) {
       errors.push(`Ungültige webSessionOrigin: ${String(origin)}`);
+    }
+  }
+  const resourceOrigins = [
+    ["webSessionImageOrigins", "image-origin", "https"],
+    ["webSessionMediaOrigins", "media-origin", "https"],
+    ["webSessionIframeOrigins", "iframe-origin", "https"],
+    ["webSessionOauthOrigins", "oauth-origin", "https"],
+    ["webSessionWebsocketOrigins", "websocket-origin", "wss"]
+  ];
+  for (const [key, capabilityId, protocol] of resourceOrigins) {
+    const values = manifest[key];
+    if (values === undefined) continue;
+    if (!capabilities.includes(capabilityId)) {
+      errors.push(`${key} benötigt die Capability ${capabilityId}.`);
+      continue;
+    }
+    if (!Array.isArray(values)) {
+      errors.push(`${key} muss eine Liste sein.`);
+      continue;
+    }
+    for (const value of values) {
+      let parsed = null;
+      try { parsed = new URL(value); } catch { /* invalid */ }
+      const expected = `${protocol}://${parsed?.host || ""}`;
+      if (!parsed || parsed.protocol !== `${protocol}:` || parsed.origin !== expected ||
+          parsed.pathname !== "/" || parsed.search || parsed.hash ||
+          (protocol === "https" && normalizeOrigin(value) !== value)) {
+        errors.push(`Ungültige ${key}-Origin: ${String(value)}`);
+      }
     }
   }
   return { valid: errors.length === 0, errors };

@@ -1,0 +1,999 @@
+// WebRadioSandboxLauncher – kleine, projektspezifische Windows-Sandbox.
+//
+// Aufgabe:
+//   * AppContainer-Profil erstellen/prüfen
+//   * Kindprozess ausschließlich mit SECURITY_CAPABILITIES (AppContainer-SID,
+//     keine Capabilities -> kein Netzwerk) und Low Integrity starten
+//   * minimale Handle-Vererbung (nur NUL-Standardhandles)
+//   * Job Object mit KILL_ON_JOB_CLOSE und ActiveProcessLimit=1
+//   * Token-/Job-Verifikation direkt am real gestarteten Prozess
+//   * Byte-Relay zwischen dem aufrufenden Electron-Main-Prozess (stdin/stdout)
+//     und einer Named Pipe, mit der der Sandbox-Prozess spricht
+//
+// Der Launcher ist kein allgemeiner Prozess-Starter: Er akzeptiert nur die
+// festen, vom Core übergebenen Pfade (Electron-Binary, Bootstrap-Skript,
+// Plugin-Ordner) und verweigert unbekannte Argumente. Es gibt keinen
+// Fallback auf einen ungeschützten Prozessstart.
+//
+// Kompiliert mit dem in Windows enthaltenen .NET-Framework-Compiler (C# 5).
+
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+
+namespace WebRadio.Sandbox
+{
+    internal static class NativeMethods
+    {
+        // ── Prozess / Job ────────────────────────────────────────────────
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct STARTUPINFO
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX;
+            public int dwY;
+            public int dwXSize;
+            public int dwYSize;
+            public int dwXCountChars;
+            public int dwYCountChars;
+            public int dwFillAttribute;
+            public int dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2;
+            public IntPtr hStdInput;
+            public IntPtr hStdOutput;
+            public IntPtr hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct STARTUPINFOEX
+        {
+            public STARTUPINFO StartupInfo;
+            public IntPtr lpAttributeList;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public int dwProcessId;
+            public int dwThreadId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct SECURITY_ATTRIBUTES
+        {
+            public int nLength;
+            public IntPtr lpSecurityDescriptor;
+            public int bInheritHandle;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct SECURITY_CAPABILITIES
+        {
+            public IntPtr AppContainerSid;
+            public IntPtr Capabilities;
+            public uint CapabilityCount;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize;
+            public UIntPtr MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct IO_COUNTERS
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        {
+            public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+            public IO_COUNTERS IoInfo;
+            public UIntPtr ProcessMemoryLimit;
+            public UIntPtr JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed;
+            public UIntPtr PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern bool CreateProcessW(
+            string lpApplicationName,
+            StringBuilder lpCommandLine,
+            IntPtr lpProcessAttributes,
+            IntPtr lpThreadAttributes,
+            bool bInheritHandles,
+            uint dwCreationFlags,
+            IntPtr lpEnvironment,
+            string lpCurrentDirectory,
+            ref STARTUPINFOEX lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool InitializeProcThreadAttributeList(
+            IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, out IntPtr lpSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool UpdateProcThreadAttribute(
+            IntPtr lpAttributeList, uint dwFlags, IntPtr attribute,
+            IntPtr lpValue, IntPtr cbSize, IntPtr lpPreviousValue, IntPtr lpReturnSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool SetInformationJobObject(
+            IntPtr hJob, int JobObjectInfoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo, int cbJobObjectInfoLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool ResumeThread(IntPtr hThread);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool IsProcessInJob(IntPtr hProcess, IntPtr hJob, out bool result);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern IntPtr CreateFileW(
+            string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+            ref SECURITY_ATTRIBUTES lpSecurityAttributes, uint dwCreationDisposition,
+            uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+        // ── Named Pipe ───────────────────────────────────────────────────
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern IntPtr CreateNamedPipeW(
+            string lpName, uint dwOpenMode, uint dwPipeMode, uint nMaxInstances,
+            uint nOutBufferSize, uint nInBufferSize, uint nDefaultTimeOut,
+            ref SECURITY_ATTRIBUTES lpSecurityAttributes);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool ConnectNamedPipe(IntPtr hNamedPipe, IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool DisconnectNamedPipe(IntPtr hNamedPipe);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool ReadFile(
+            IntPtr hFile, byte[] lpBuffer, int nNumberOfBytesToRead,
+            out int lpNumberOfBytesRead, IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern bool WriteFile(
+            IntPtr hFile, byte[] lpBuffer, int nNumberOfBytesToWrite,
+            out int lpNumberOfBytesWritten, IntPtr lpOverlapped);
+
+        // ── Token / AppContainer / ACL ───────────────────────────────────
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        internal static extern void CreateAppContainerProfile(
+            string pszAppContainerName, string pszDisplayName, string pszDescription,
+            IntPtr pCapabilities, uint dwCapabilityCount, out IntPtr ppSidAppContainerSid);
+
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        internal static extern void DeriveAppContainerSidFromAppContainerName(
+            string pszAppContainerName, out IntPtr ppsidAppContainerSid);
+
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        internal static extern void DeleteAppContainerProfile(string pszAppContainerName);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        internal static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        internal static extern bool GetTokenInformation(
+            IntPtr tokenHandle, int tokenInformationClass, IntPtr tokenInformation,
+            int tokenInformationLength, out int returnLength);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr stringSid);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern uint SetEntriesInAclW(
+            uint cCountOfExplicitEntries, EXPLICIT_ACCESS[] pListOfExplicitEntries,
+            IntPtr oldAcl, out IntPtr newAcl);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern uint SetNamedSecurityInfoW(
+            string pObjectName, int objectType, uint securityInfo,
+            IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern uint GetNamedSecurityInfoW(
+            string pObjectName, int objectType, uint securityInfo,
+            out IntPtr ppsidOwner, out IntPtr ppsidGroup, out IntPtr ppDacl,
+            out IntPtr ppSacl, out IntPtr ppSecurityDescriptor);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        internal static extern bool GetAclInformation(
+            IntPtr pAcl, ref ACL_SIZE_INFORMATION pAclInformation,
+            int nAclInformationLength, int dwAclInformationClass);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        internal static extern bool GetAce(IntPtr pAcl, int dwAceIndex, out IntPtr pAce);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        internal static extern bool EqualSid(IntPtr pSid1, IntPtr pSid2);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern bool ConvertStringSidToSidW(string stringSid, out IntPtr sid);
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct ACL_SIZE_INFORMATION
+        {
+            public uint AceCount;
+            public uint AclBytesInUse;
+            public uint AclBytesFree;
+        }
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string stringSecurityDescriptor, uint stringSDRevision,
+            out IntPtr securityDescriptor, out uint securityDescriptorSize);
+
+        [DllImport("kernel32.dll")]
+        internal static extern IntPtr LocalFree(IntPtr hMem);
+
+        internal const uint TOKEN_QUERY = 0x0008;
+        internal const int TokenPrivileges = 3;
+        internal const int TokenRestrictedSids = 11;
+        internal const int TokenIntegrityLevel = 25;
+        internal const int TokenIsAppContainer = 29;
+        internal const int TokenAppContainerSid = 31;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct TRUSTEE
+        {
+            public IntPtr pMultipleTrustee;
+            public int MultipleTrusteeOperation;
+            public int TrusteeForm;
+            public int TrusteeType;
+            public IntPtr ptstrName;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct EXPLICIT_ACCESS
+        {
+            public uint grfAccessPermissions;
+            public int grfAccessMode;
+            public uint grfInheritance;
+            public TRUSTEE Trustee;
+        }
+
+        internal const int TRUSTEE_IS_SID = 0;
+        internal const int TRUSTEE_IS_UNKNOWN = 0;
+        internal const int GRANT_ACCESS = 1;
+        internal const uint OBJECT_INHERIT_ACE = 0x1;
+        internal const uint CONTAINER_INHERIT_ACE = 0x2;
+        internal const uint FILE_GENERIC_READ = 0x120089;
+        internal const uint FILE_GENERIC_EXECUTE = 0x1200A0;
+        internal const int SE_FILE_OBJECT = 1;
+        internal const uint DACL_SECURITY_INFORMATION = 0x4;
+
+        internal const uint PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009;
+        internal const uint PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002;
+        internal const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+        internal const uint CREATE_SUSPENDED = 0x00000004;
+        internal const uint CREATE_NO_WINDOW = 0x08000000;
+        internal const uint STARTF_USESTDHANDLES = 0x00000100;
+        internal const uint FILE_SHARE_READ = 0x1;
+        internal const uint FILE_SHARE_WRITE = 0x2;
+        internal const uint OPEN_EXISTING = 3;
+        internal const uint PIPE_ACCESS_DUPLEX = 0x3;
+        internal const uint FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000;
+        internal const uint PIPE_TYPE_BYTE = 0x0;
+        internal const uint PIPE_READMODE_BYTE = 0x0;
+        internal const uint PIPE_WAIT = 0x0;
+        internal const int ERROR_PIPE_CONNECTED = 535;
+        internal const int ERROR_BROKEN_PIPE = 109;
+        internal const uint JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008;
+        internal const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+        internal const int JobObjectExtendedLimitInformation = 9;
+    }
+
+    internal sealed class Options
+    {
+        public string Exe;
+        public string Script;
+        public string Profile;
+        public string Pipe;
+        public string WorkingDirectory;
+        public readonly List<string> AllowedDirectories = new List<string>();
+
+        public static Options Parse(string[] args)
+        {
+            Options options = new Options();
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i];
+                string value = i + 1 < args.Length ? args[i + 1] : null;
+                switch (arg)
+                {
+                    case "--exe": options.Exe = RequireValue(arg, value); i++; break;
+                    case "--script": options.Script = RequireValue(arg, value); i++; break;
+                    case "--profile": options.Profile = RequireRaw(arg, value); i++; break;
+                    case "--pipe": options.Pipe = RequireRaw(arg, value); i++; break;
+                    case "--cwd": options.WorkingDirectory = RequireValue(arg, value); i++; break;
+                    case "--allow": options.AllowedDirectories.Add(RequireValue(arg, value)); i++; break;
+                    default:
+                        throw new ArgumentException("Unbekanntes Argument: " + arg);
+                }
+            }
+            if (String.IsNullOrEmpty(options.Exe) || !File.Exists(options.Exe))
+                throw new ArgumentException("--exe fehlt oder existiert nicht.");
+            if (String.IsNullOrEmpty(options.Script) || !File.Exists(options.Script))
+                throw new ArgumentException("--script fehlt oder existiert nicht.");
+            if (String.IsNullOrEmpty(options.Profile) || options.Profile.Length > 80)
+                throw new ArgumentException("--profile fehlt oder ist zu lang.");
+            if (String.IsNullOrEmpty(options.Pipe) || options.Pipe.Length > 120 ||
+                options.Pipe.IndexOfAny(new[] { '\\', '/', ':' }) >= 0)
+                throw new ArgumentException("--pipe ist ungültig.");
+            if (String.IsNullOrEmpty(options.WorkingDirectory) || !Directory.Exists(options.WorkingDirectory))
+                throw new ArgumentException("--cwd fehlt oder existiert nicht.");
+            foreach (string directory in options.AllowedDirectories)
+            {
+                if (!Directory.Exists(directory))
+                    throw new ArgumentException("--allow verweist auf kein Verzeichnis: " + directory);
+            }
+            return options;
+        }
+
+        private static string RequireValue(string name, string value)
+        {
+            if (String.IsNullOrEmpty(value) || value.StartsWith("--"))
+                throw new ArgumentException("Wert für " + name + " fehlt.");
+            try
+            {
+                return Path.GetFullPath(value);
+            }
+            catch (Exception error)
+            {
+                throw new ArgumentException("Pfad für " + name + " ungültig (" + value + "): " + error.Message);
+            }
+        }
+
+        private static string RequireRaw(string name, string value)
+        {
+            if (String.IsNullOrEmpty(value) || value.StartsWith("--"))
+                throw new ArgumentException("Wert für " + name + " fehlt.");
+            return value;
+        }
+    }
+
+    internal static class Program
+    {
+        private static IntPtr _job = IntPtr.Zero;
+        private static IntPtr _process = IntPtr.Zero;
+        private static IntPtr _pipe = IntPtr.Zero;
+        private static IntPtr _appContainerSid = IntPtr.Zero;
+        private static volatile bool _stopping = false;
+
+        private static int Main(string[] args)
+        {
+            try
+            {
+                // Installationshilfe: Profil anlegen und Package-SID ausgeben.
+                // Die SID wird ausschließlich für die einmaligen Traverse-ACLs
+                // der Sandbox-Pfadkette benötigt (erhöhter Setup-Schritt).
+                if (args.Length == 2 && args[0] == "--print-sid")
+                {
+                    EnsureAppContainerProfile(args[1]);
+                    Console.Out.WriteLine(SidToString(_appContainerSid));
+                    return 0;
+                }
+                Options options = Options.Parse(args);
+                Console.Error.WriteLine("WEBRADIO_SANDBOX_STEP parse-ok");
+                EnsureAppContainerProfile(options.Profile);
+                Console.Error.WriteLine("WEBRADIO_SANDBOX_STEP profile-ok");
+                GrantDirectoryAccess(options.Exe);
+                Console.Error.WriteLine("WEBRADIO_SANDBOX_STEP exe-acl-ok");
+                GrantDirectoryAccess(options.Script);
+                foreach (string directory in options.AllowedDirectories)
+                    GrantDirectoryAccess(directory);
+                string tempDirectory = PrepareSandboxTempDirectory(options.Profile);
+                GrantDirectoryAccess(tempDirectory);
+                Console.Error.WriteLine("WEBRADIO_SANDBOX_STEP dirs-acl-ok");
+                // Elternverzeichnisse werden bewusst NICHT rekursiv umgeschrieben:
+                // ein DACL-Update auf einem Profil-/Projektordner löst eine
+                // Vererbungspropagation über den gesamten Baum aus und ist weder
+                // zeitlich noch operativ vertretbar. Der Installer bereitet die
+                // Sandbox-Wurzel einmalig mit expliziten Package-SID-ACEs vor;
+                // der Start prüft die Erreichbarkeit anschließend fail-closed.
+                Console.Error.WriteLine("WEBRADIO_SANDBOX_STEP acl-ready");
+
+                string pipeSddl = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;" + SidToString(_appContainerSid) + ")";
+                _pipe = CreateSandboxPipe(options.Pipe, pipeSddl);
+                if (_pipe == IntPtr.Zero)
+                    return Fail("Named Pipe konnte nicht erstellt werden: " + LastError());
+
+                string commandLine = Quote(options.Exe) + " " + Quote(options.Script);
+                IntPtr processHandle, threadHandle;
+                int processId;
+                string error;
+                if (!StartSandboxedProcess(commandLine, options, tempDirectory, out processHandle, out threadHandle, out processId, out error))
+                {
+                    CloseHandleSafe(_pipe);
+                    return Fail(error);
+                }
+                _process = processHandle;
+                Console.Error.WriteLine("WEBRADIO_SANDBOX_STEP process-created pid=" + processId);
+
+                string verification = VerifyProcess(processHandle, processId, options);
+                if (verification == null)
+                {
+                    NativeMethods.TerminateProcess(processHandle, 3);
+                    NativeMethods.CloseHandle(threadHandle);
+                    return Fail("OS-Sandbox-Verifikation fehlgeschlagen.");
+                }
+                Console.Out.WriteLine("WEBRADIO_SANDBOX_VERIFY " + verification);
+                Console.Out.Flush();
+                Console.Error.WriteLine("WEBRADIO_SANDBOX_STEP verify-ok");
+
+                bool resumed = NativeMethods.ResumeThread(threadHandle);
+                NativeMethods.CloseHandle(threadHandle);
+                if (!resumed)
+                    return Fail("Sandbox-Prozess konnte nicht fortgesetzt werden: " + LastError());
+
+                Thread stdinThread = new Thread(RelayStdinToPipe);
+                stdinThread.IsBackground = true;
+                stdinThread.Start();
+                Thread pipeThread = new Thread(RelayPipeToStdout);
+                pipeThread.IsBackground = true;
+                pipeThread.Start();
+
+                NativeMethods.WaitForSingleObject(processHandle, 0xFFFFFFFF);
+                uint exitCode;
+                NativeMethods.GetExitCodeProcess(processHandle, out exitCode);
+                _stopping = true;
+                if (_job != IntPtr.Zero) NativeMethods.TerminateJobObject(_job, exitCode);
+                CloseHandleSafe(_pipe);
+                CloseHandleSafe(processHandle);
+                CloseHandleSafe(_job);
+                return unchecked((int)exitCode);
+            }
+            catch (Exception error)
+            {
+                return Fail(error.ToString());
+            }
+        }
+
+        private static void EnsureAppContainerProfile(string profileName)
+        {
+            try
+            {
+                IntPtr sid;
+                NativeMethods.DeriveAppContainerSidFromAppContainerName(profileName, out sid);
+                _appContainerSid = sid;
+                return;
+            }
+            catch (Exception)
+            {
+                // Profil existiert noch nicht.
+            }
+            try
+            {
+                IntPtr sid;
+                NativeMethods.CreateAppContainerProfile(
+                    profileName, "WebRadio Plugin Sandbox", "WebRadio Main-Plugin AppContainer",
+                    IntPtr.Zero, 0, out sid);
+                _appContainerSid = sid;
+            }
+            catch (Exception error)
+            {
+                throw new InvalidOperationException("AppContainer-Profil konnte nicht erstellt werden: " + error.Message);
+            }
+            if (_appContainerSid == IntPtr.Zero)
+                throw new InvalidOperationException("AppContainer-Profil lieferte keine SID.");
+        }
+
+        private static string PrepareSandboxTempDirectory(string profileName)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "WebRadioSandbox", profileName);
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(Path.Combine(root, "tmp"));
+            return root;
+        }
+
+        private static void GrantDirectoryAccess(string path)
+        {
+            string full = Path.GetFullPath(path);
+            string directory = Directory.Exists(full) ? full : Path.GetDirectoryName(full);
+            if (String.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return;
+            if (HasPackageAce(directory)) return;
+
+            NativeMethods.EXPLICIT_ACCESS access = new NativeMethods.EXPLICIT_ACCESS();
+            access.grfAccessPermissions = NativeMethods.FILE_GENERIC_READ | NativeMethods.FILE_GENERIC_EXECUTE;
+            access.grfAccessMode = NativeMethods.GRANT_ACCESS;
+            access.grfInheritance = NativeMethods.OBJECT_INHERIT_ACE | NativeMethods.CONTAINER_INHERIT_ACE;
+            access.Trustee.TrusteeForm = NativeMethods.TRUSTEE_IS_SID;
+            access.Trustee.TrusteeType = NativeMethods.TRUSTEE_IS_UNKNOWN;
+            access.Trustee.ptstrName = _appContainerSid;
+
+            IntPtr newAcl;
+            uint result = NativeMethods.SetEntriesInAclW(1, new[] { access }, IntPtr.Zero, out newAcl);
+            if (result != 0)
+                throw new InvalidOperationException("ACL konnte nicht erstellt werden (" + result + ").");
+            try
+            {
+                uint set = NativeMethods.SetNamedSecurityInfoW(
+                    directory, NativeMethods.SE_FILE_OBJECT, NativeMethods.DACL_SECURITY_INFORMATION,
+                    IntPtr.Zero, IntPtr.Zero, newAcl, IntPtr.Zero);
+                if (set != 0)
+                {
+                    // Kein WRITE_DAC: Der Start wird später fail-closed
+                    // scheitern, wenn die Package-SID den Pfad nicht erreicht.
+                    Console.Error.WriteLine(
+                        "WEBRADIO_SANDBOX_WARN acl " + directory + ": " + set);
+                }
+            }
+            finally
+            {
+                NativeMethods.LocalFree(newAcl);
+            }
+        }
+
+        /// <summary>
+        /// Prüft die effektive DACL (inkl. vererbter ACEs) auf die Package-SID
+        /// oder ALL APPLICATION PACKAGES. Ein bereits vorhandenes Recht
+        /// erfordert kein WRITE_DAC am Ziel.
+        /// </summary>
+        private static bool HasPackageAce(string directory)
+        {
+            IntPtr owner, group, dacl, sacl, descriptor;
+            uint result = NativeMethods.GetNamedSecurityInfoW(
+                directory, NativeMethods.SE_FILE_OBJECT, NativeMethods.DACL_SECURITY_INFORMATION,
+                out owner, out group, out dacl, out sacl, out descriptor);
+            if (result != 0 || dacl == IntPtr.Zero) return false;
+            IntPtr aap = IntPtr.Zero;
+            try
+            {
+                NativeMethods.ConvertStringSidToSidW("S-1-15-2-1", out aap);
+                NativeMethods.ACL_SIZE_INFORMATION info = new NativeMethods.ACL_SIZE_INFORMATION();
+                if (!NativeMethods.GetAclInformation(dacl, ref info,
+                    Marshal.SizeOf(typeof(NativeMethods.ACL_SIZE_INFORMATION)), 2))
+                    return false;
+                for (int i = 0; i < info.AceCount; i++)
+                {
+                    IntPtr ace;
+                    if (!NativeMethods.GetAce(dacl, i, out ace)) continue;
+                    int aceType = Marshal.ReadByte(ace);
+                    // ACCESS_ALLOWED_ACE_TYPE (0) und
+                    // ACCESS_ALLOWED_OBJECT_ACE_TYPE (5) besitzen die SID an
+                    // unterschiedlichen Offsets; nur der einfache Typ wird
+                    // hier ausgewertet. Vererbte Standard-ACEs genügen.
+                    if (aceType != 0) continue;
+                    IntPtr sid = new IntPtr(ace.ToInt64() + 8);
+                    if (NativeMethods.EqualSid(sid, _appContainerSid)) return true;
+                    if (aap != IntPtr.Zero && NativeMethods.EqualSid(sid, aap)) return true;
+                }
+                return false;
+            }
+            finally
+            {
+                if (aap != IntPtr.Zero) NativeMethods.LocalFree(aap);
+                if (descriptor != IntPtr.Zero) NativeMethods.LocalFree(descriptor);
+            }
+        }
+
+        private static void GrantTraverseAncestors(string path)
+        {
+            string current = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+            while (!String.IsNullOrEmpty(current))
+            {
+                string parent = Path.GetDirectoryName(current);
+                if (String.IsNullOrEmpty(parent) || parent == current) break;
+                try
+                {
+                    GrantTraverse(parent);
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine("WEBRADIO_SANDBOX_WARN traverse " + parent + ": " + error.Message);
+                }
+                current = parent;
+            }
+        }
+
+        private static void GrantTraverse(string directory)
+        {
+            NativeMethods.EXPLICIT_ACCESS access = new NativeMethods.EXPLICIT_ACCESS();
+            // FILE_TRAVERSE (0x20) | FILE_READ_ATTRIBUTES (0x80) | SYNCHRONIZE
+            access.grfAccessPermissions = 0x20 | 0x80 | 0x100000;
+            access.grfAccessMode = NativeMethods.GRANT_ACCESS;
+            access.grfInheritance = 0;
+            access.Trustee.TrusteeForm = NativeMethods.TRUSTEE_IS_SID;
+            access.Trustee.TrusteeType = NativeMethods.TRUSTEE_IS_UNKNOWN;
+            access.Trustee.ptstrName = _appContainerSid;
+            IntPtr newAcl;
+            uint result = NativeMethods.SetEntriesInAclW(1, new[] { access }, IntPtr.Zero, out newAcl);
+            if (result != 0)
+                throw new InvalidOperationException("ACL konnte nicht erstellt werden (" + result + ").");
+            try
+            {
+                uint set = NativeMethods.SetNamedSecurityInfoW(
+                    directory, NativeMethods.SE_FILE_OBJECT, NativeMethods.DACL_SECURITY_INFORMATION,
+                    IntPtr.Zero, IntPtr.Zero, newAcl, IntPtr.Zero);
+                if (set != 0)
+                    throw new InvalidOperationException("Traverse-ACL abgelehnt (" + set + "): " + directory);
+            }
+            finally
+            {
+                NativeMethods.LocalFree(newAcl);
+            }
+        }
+
+        private static IntPtr CreateSandboxPipe(string pipeName, string sddl)
+        {
+            IntPtr descriptor;
+            uint descriptorSize;
+            if (!NativeMethods.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, 1, out descriptor, out descriptorSize))
+                return IntPtr.Zero;
+            try
+            {
+                NativeMethods.SECURITY_ATTRIBUTES attributes = new NativeMethods.SECURITY_ATTRIBUTES();
+                attributes.nLength = Marshal.SizeOf(typeof(NativeMethods.SECURITY_ATTRIBUTES));
+                attributes.lpSecurityDescriptor = descriptor;
+                attributes.bInheritHandle = 0;
+                return NativeMethods.CreateNamedPipeW(
+                    @"\\.\pipe\" + pipeName,
+                    NativeMethods.PIPE_ACCESS_DUPLEX | NativeMethods.FILE_FLAG_FIRST_PIPE_INSTANCE,
+                    NativeMethods.PIPE_TYPE_BYTE | NativeMethods.PIPE_READMODE_BYTE | NativeMethods.PIPE_WAIT,
+                    1, 65536, 65536, 0, ref attributes);
+            }
+            finally
+            {
+                NativeMethods.LocalFree(descriptor);
+            }
+        }
+
+        private static bool StartSandboxedProcess(
+            string commandLine, Options options, string tempDirectory,
+            out IntPtr processHandle, out IntPtr threadHandle, out int processId, out string error)
+        {
+            processHandle = IntPtr.Zero;
+            threadHandle = IntPtr.Zero;
+            processId = 0;
+            error = null;
+
+            NativeMethods.SECURITY_ATTRIBUTES inheritAttributes = new NativeMethods.SECURITY_ATTRIBUTES();
+            inheritAttributes.nLength = Marshal.SizeOf(typeof(NativeMethods.SECURITY_ATTRIBUTES));
+            inheritAttributes.lpSecurityDescriptor = IntPtr.Zero;
+            inheritAttributes.bInheritHandle = 1;
+            IntPtr nul = NativeMethods.CreateFileW(
+                "NUL", 0xC0000000, NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE,
+                ref inheritAttributes, NativeMethods.OPEN_EXISTING, 0, IntPtr.Zero);
+            if (nul == IntPtr.Zero || nul == new IntPtr(-1))
+            {
+                error = "NUL-Handle konnte nicht geöffnet werden: " + LastError();
+                return false;
+            }
+
+            IntPtr attributeList = IntPtr.Zero;
+            IntPtr securityCapabilities = IntPtr.Zero;
+            IntPtr handleList = IntPtr.Zero;
+            try
+            {
+                NativeMethods.SECURITY_CAPABILITIES capabilities = new NativeMethods.SECURITY_CAPABILITIES();
+                capabilities.AppContainerSid = _appContainerSid;
+                capabilities.Capabilities = IntPtr.Zero;
+                capabilities.CapabilityCount = 0;
+                capabilities.Reserved = 0;
+                securityCapabilities = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeMethods.SECURITY_CAPABILITIES)));
+                Marshal.StructureToPtr(capabilities, securityCapabilities, false);
+
+                IntPtr[] handles = new IntPtr[] { nul, nul, nul };
+                handleList = Marshal.AllocHGlobal(IntPtr.Size * handles.Length);
+                for (int i = 0; i < handles.Length; i++)
+                    Marshal.WriteIntPtr(handleList, i * IntPtr.Size, handles[i]);
+
+                IntPtr size;
+                NativeMethods.InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, out size);
+                attributeList = Marshal.AllocHGlobal(size);
+                if (!NativeMethods.InitializeProcThreadAttributeList(attributeList, 2, 0, out size))
+                {
+                    error = "Attributliste konnte nicht initialisiert werden: " + LastError();
+                    return false;
+                }
+                if (!NativeMethods.UpdateProcThreadAttribute(
+                    attributeList, 0, new IntPtr(unchecked((int)NativeMethods.PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES)),
+                    securityCapabilities, new IntPtr(Marshal.SizeOf(typeof(NativeMethods.SECURITY_CAPABILITIES))),
+                    IntPtr.Zero, IntPtr.Zero))
+                {
+                    error = "SECURITY_CAPABILITIES konnte nicht gesetzt werden: " + LastError();
+                    return false;
+                }
+                if (!NativeMethods.UpdateProcThreadAttribute(
+                    attributeList, 0, new IntPtr(unchecked((int)NativeMethods.PROC_THREAD_ATTRIBUTE_HANDLE_LIST)),
+                    handleList, new IntPtr(IntPtr.Size * handles.Length), IntPtr.Zero, IntPtr.Zero))
+                {
+                    error = "Handle-Liste konnte nicht gesetzt werden: " + LastError();
+                    return false;
+                }
+
+                NativeMethods.STARTUPINFOEX startup = new NativeMethods.STARTUPINFOEX();
+                startup.StartupInfo.cb = Marshal.SizeOf(typeof(NativeMethods.STARTUPINFOEX));
+                startup.StartupInfo.dwFlags = (int)NativeMethods.STARTF_USESTDHANDLES;
+                startup.StartupInfo.hStdInput = nul;
+                startup.StartupInfo.hStdOutput = nul;
+                startup.StartupInfo.hStdError = nul;
+                startup.lpAttributeList = attributeList;
+
+                NativeMethods.PROCESS_INFORMATION processInfo;
+                bool created = NativeMethods.CreateProcessW(
+                    options.Exe, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, true,
+                    NativeMethods.EXTENDED_STARTUPINFO_PRESENT | NativeMethods.CREATE_SUSPENDED | NativeMethods.CREATE_NO_WINDOW,
+                    IntPtr.Zero, options.WorkingDirectory, ref startup, out processInfo);
+                if (!created)
+                {
+                    error = "Sandbox-Prozess konnte nicht erstellt werden: " + LastError();
+                    return false;
+                }
+
+                IntPtr job = NativeMethods.CreateJobObjectW(IntPtr.Zero, null);
+                if (job == IntPtr.Zero)
+                {
+                    NativeMethods.TerminateProcess(processInfo.hProcess, 3);
+                    error = "Job Object konnte nicht erstellt werden: " + LastError();
+                    return false;
+                }
+                NativeMethods.JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits =
+                    new NativeMethods.JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                limits.BasicLimitInformation.LimitFlags =
+                    NativeMethods.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | NativeMethods.JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                limits.BasicLimitInformation.ActiveProcessLimit = 1;
+                if (!NativeMethods.SetInformationJobObject(
+                    job, NativeMethods.JobObjectExtendedLimitInformation, ref limits,
+                    Marshal.SizeOf(typeof(NativeMethods.JOBOBJECT_EXTENDED_LIMIT_INFORMATION))))
+                {
+                    NativeMethods.TerminateProcess(processInfo.hProcess, 3);
+                    error = "Job-Limits konnten nicht gesetzt werden: " + LastError();
+                    return false;
+                }
+                if (!NativeMethods.AssignProcessToJobObject(job, processInfo.hProcess))
+                {
+                    NativeMethods.TerminateProcess(processInfo.hProcess, 3);
+                    error = "Prozess konnte nicht dem Job Object zugeordnet werden: " + LastError();
+                    return false;
+                }
+                _job = job;
+                processHandle = processInfo.hProcess;
+                threadHandle = processInfo.hThread;
+                processId = processInfo.dwProcessId;
+                return true;
+            }
+            finally
+            {
+                NativeMethods.CloseHandle(nul);
+                if (securityCapabilities != IntPtr.Zero) Marshal.FreeHGlobal(securityCapabilities);
+                if (handleList != IntPtr.Zero) Marshal.FreeHGlobal(handleList);
+                if (attributeList != IntPtr.Zero) NativeMethods.DeleteProcThreadAttributeList(attributeList);
+            }
+        }
+
+        private static string VerifyProcess(IntPtr processHandle, int processId, Options options)
+        {
+            IntPtr token;
+            if (!NativeMethods.OpenProcessToken(processHandle, NativeMethods.TOKEN_QUERY, out token))
+                return null;
+            try
+            {
+                int size;
+                IntPtr flagBuffer = Marshal.AllocHGlobal(4);
+                int isAppContainer = 0;
+                try
+                {
+                    Marshal.WriteInt32(flagBuffer, 0);
+                    if (!NativeMethods.GetTokenInformation(token, NativeMethods.TokenIsAppContainer,
+                        flagBuffer, 4, out size))
+                        return null;
+                    isAppContainer = Marshal.ReadInt32(flagBuffer);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(flagBuffer);
+                }
+                if (isAppContainer != 1) return null;
+
+                IntPtr sidBuffer = Marshal.AllocHGlobal(IntPtr.Size);
+                try
+                {
+                    if (!NativeMethods.GetTokenInformation(token, NativeMethods.TokenAppContainerSid,
+                        sidBuffer, IntPtr.Size, out size))
+                        return null;
+                    IntPtr sid = Marshal.ReadIntPtr(sidBuffer);
+                    string sidText = SidToString(sid);
+                    if (String.IsNullOrEmpty(sidText) || !sidText.StartsWith("S-1-15-2-"))
+                        return null;
+                    if (sidText != SidToString(_appContainerSid))
+                        return null;
+
+                    string integrity = ReadIntegrity(token);
+                    if (integrity != "S-1-16-4096") return null;
+
+                    int privilegeCount = ReadTokenCount(token, NativeMethods.TokenPrivileges);
+                    int restrictedCount = ReadTokenCount(token, NativeMethods.TokenRestrictedSids);
+                    bool inJob;
+                    NativeMethods.IsProcessInJob(processHandle, IntPtr.Zero, out inJob);
+                    if (!inJob) return null;
+
+                    StringBuilder json = new StringBuilder();
+                    json.Append("{");
+                    json.Append("\"pid\":").Append(processId).Append(",");
+                    json.Append("\"appContainer\":1,");
+                    json.Append("\"appContainerSid\":\"").Append(sidText).Append("\",");
+                    json.Append("\"integrity\":\"").Append(integrity).Append("\",");
+                    json.Append("\"privileges\":").Append(privilegeCount).Append(",");
+                    json.Append("\"restrictedSids\":").Append(restrictedCount).Append(",");
+                    json.Append("\"job\":1,");
+                    json.Append("\"profile\":\"").Append(options.Profile.Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\",");
+                    json.Append("\"networkCapability\":false");
+                    json.Append("}");
+                    return json.ToString();
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(sidBuffer);
+                }
+            }
+            finally
+            {
+                NativeMethods.CloseHandle(token);
+            }
+        }
+
+        private static string ReadIntegrity(IntPtr token)
+        {
+            int size;
+            NativeMethods.GetTokenInformation(token, NativeMethods.TokenIntegrityLevel, IntPtr.Zero, 0, out size);
+            if (size <= 0) return null;
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (!NativeMethods.GetTokenInformation(token, NativeMethods.TokenIntegrityLevel, buffer, size, out size))
+                    return null;
+                IntPtr sid = Marshal.ReadIntPtr(buffer);
+                return SidToString(sid);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        private static int ReadTokenCount(IntPtr token, int infoClass)
+        {
+            int size;
+            NativeMethods.GetTokenInformation(token, infoClass, IntPtr.Zero, 0, out size);
+            if (size < 4) return 0;
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (!NativeMethods.GetTokenInformation(token, infoClass, buffer, size, out size))
+                    return 0;
+                return Marshal.ReadInt32(buffer);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        private static string SidToString(IntPtr sid)
+        {
+            if (sid == IntPtr.Zero) return null;
+            IntPtr text;
+            if (!NativeMethods.ConvertSidToStringSidW(sid, out text)) return null;
+            try { return Marshal.PtrToStringUni(text); }
+            finally { NativeMethods.LocalFree(text); }
+        }
+
+        private static void RelayStdinToPipe()
+        {
+            try
+            {
+                Stream input = Console.OpenStandardInput();
+                byte[] buffer = new byte[16384];
+                while (true)
+                {
+                    int read = input.Read(buffer, 0, buffer.Length);
+                    if (read <= 0) break;
+                    int written;
+                    if (!NativeMethods.WriteFile(_pipe, buffer, read, out written, IntPtr.Zero)) break;
+                }
+            }
+            catch { /* Parent weg */ }
+            // Elternprozess geschlossen: Sandbox-Prozess darf nicht weiterleben.
+            try { if (_job != IntPtr.Zero) NativeMethods.TerminateJobObject(_job, 0); } catch { }
+        }
+
+        private static void RelayPipeToStdout()
+        {
+            try
+            {
+                if (!NativeMethods.ConnectNamedPipe(_pipe, IntPtr.Zero))
+                {
+                    int code = Marshal.GetLastWin32Error();
+                    if (code != NativeMethods.ERROR_PIPE_CONNECTED) return;
+                }
+                Stream output = Console.OpenStandardOutput();
+                byte[] buffer = new byte[16384];
+                while (!_stopping)
+                {
+                    int read;
+                    if (!NativeMethods.ReadFile(_pipe, buffer, buffer.Length, out read, IntPtr.Zero)) break;
+                    if (read <= 0) break;
+                    output.Write(buffer, 0, read);
+                    output.Flush();
+                }
+            }
+            catch { /* Pipe geschlossen */ }
+        }
+
+        private static string Quote(string value)
+        {
+            return "\"" + value.Replace("\"", "\\\"") + "\"";
+        }
+
+        private static string LastError()
+        {
+            return new Win32Exception(Marshal.GetLastWin32Error()).Message;
+        }
+
+        private static void CloseHandleSafe(IntPtr handle)
+        {
+            if (handle != IntPtr.Zero && handle != new IntPtr(-1)) NativeMethods.CloseHandle(handle);
+        }
+
+        private static int Fail(string message)
+        {
+            Console.Error.WriteLine("WEBRADIO_SANDBOX_ERROR " + message);
+            return 3;
+        }
+    }
+}

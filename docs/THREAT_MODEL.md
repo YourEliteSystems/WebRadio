@@ -1,97 +1,225 @@
 # Bedrohungsmodell für WebRadio
 
-**Status:** Erste technische Bestandsaufnahme, kein formelles Sicherheitsaudit. Dieses Dokument beschreibt den derzeit sichtbaren Architekturstand und priorisiert offene Risiken.
+**Status:** technische Bestandsaufnahme nach der Plugin-Isolation in Beta.2.
+Kein formelles Sicherheitsaudit. Dieses Dokument unterscheidet ausdrücklich
+zwischen implementierten Grenzen, automatisierten Tests und verbleibenden
+Risiken.
 
 ## Umfang und Schutzgüter
 
-WebRadio ist eine Electron-Desktopanwendung mit einem privilegierten Main-Prozess, Renderer-Fenstern, einer Preload-Brücke, Plugins, Themes, Netzwerkzugriff für Radiostreams und einem Aktualisierungssystem.
+WebRadio ist eine Electron-Desktopanwendung mit privilegiertem Main-Prozess,
+zwei Core-Fenstern, Plugin-Views, Plugin-Utility-Prozessen, einem lokalen
+Token-HTTP-Server, Netzwerkzugriff für Radio/YouTube/APIs und einem
+Aktualisierungssystem.
 
 Zu schützende Werte:
 
 - lokale Einstellungen, Favoriten, Verlauf, Protokolle und Diagnoseinformationen;
-- gespeicherte Zugangsdaten beziehungsweise OAuth-Tokens von Integrationen;
-- Integrität der Anwendung, ihrer Plugins und ihrer Aktualisierungen;
-- Verfügbarkeit und Stabilität der Audio- und UI-Prozesse;
-- Kontrolle über Dateisystem, Betriebssystemprozesse und externe Netzwerkverbindungen.
+- gespeicherte Zugangsdaten und OAuth-Tokens;
+- Integrität von Anwendung, Plugins und Updates;
+- Verfügbarkeit und Stabilität von Audio, UI und Plugin-Prozessen;
+- Kontrolle über Dateisystem, Betriebssystemprozesse und externe Verbindungen;
+- Trennung der Daten, Einstellungen, Assets, Provider und Sessions
+  verschiedener Plugins.
 
 ## Vertrauensgrenzen im aktuellen Stand
 
-### Main-Prozess und Plugin-Code
+### Core-Fenster
 
-Der Main-Prozess lädt den Einstiegspunkt eines Plugins derzeit mit `require(mainFile)`. Das Plugin läuft damit im Prozess der Anwendung und kann grundsätzlich die dort verfügbaren Node.js-Rechte nutzen. Das Plugin-Manifest und das Capability-/Permission-System ersetzen keine Betriebssystem-Sandbox.
+Haupt- und Einstellungsfenster setzen `contextIsolation: true` und
+`nodeIntegration: false`; beide setzen weiterhin `sandbox: false`, weil ihre
+Preload-Skripte Node-Funktionen benötigen. Die Core-Renderer führen keinen
+Plugin-Code mehr aus. Plugin-Code läuft ausschließlich in separaten
+`WebContentsView`s.
 
-**Folge:** Ein Plugin aus einer nicht vertrauenswürdigen Quelle muss aktuell als ausführbarer, potenziell voll privilegierter Code behandelt werden.
+### Renderer-Plugins
 
-### Renderer und Preload
+Jedes Renderer-Plugin hat ein eigenes `WebContentsView` mit:
 
-Die Haupt- und Einstellungsfenster setzen `contextIsolation: true` und `nodeIntegration: false`. Beide setzen derzeit jedoch ausdrücklich `sandbox: false`. Die Preload-Datei stellt zahlreiche APIs über `contextBridge` bereit.
+- `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`;
+- eigener `persist:`-Session-Partition;
+- minimalem Preload ohne Node-API;
+- eigener Custom-Protocol-Origin `webradio-plugin://…` und eigener CSP;
+- serverseitiger Identität über die tatsächliche WebContents-ID.
 
-Renderer-Plugins werden über den lokalen Plugin-HTTP-Server als Skripte in den bestehenden Haupt-Renderer geladen. Sie laufen dadurch nicht in einem eigenen Sandbox-iframe und teilen den Renderer-Kontext. Eine globale Preload-API ist daher nicht automatisch auf die Berechtigungen eines einzelnen Plugins begrenzt.
+Ein Plugin kann damit nicht in den JavaScript-Kontext, das DOM, die
+Preload-API, den Storage, die Einstellungen, die Assets, die Provider, die
+Navigation oder die WebSessions eines anderen Plugins greifen. Der Broker
+verwirft jede vom Plugin übermittelte fremde Plugin-ID als Identitätsquelle.
+
+### Main-Plugins
+
+Main-Plugins laufen in einem Electron-`utilityProcess` mit eingeschränktem
+CommonJS-Loader. Sie erhalten keine Main-Prozess-Objekte. `fs`,
+`child_process`, `net`, `http`, `https`, `dns`, `electron` und weitere
+privilegierte Module sind blockiert. Zusätzlich läuft der Prozess unter dem
+Node-Permission-Modell: Lesen ist nur im Electron-Code und im Plugin-Ordner
+erlaubt; Schreibzugriffe, `child_process`, native Addons und Worker sind
+gesperrt. Privilegierte Operationen laufen als RPC über den Broker; das
+Host-Token wird beim Fork erzeugt und ist nur dem jeweiligen Prozess bekannt.
+
+**Wichtig:** Der Utility-Prozess ist keine Betriebssystem-Sandbox. Er läuft mit
+den Rechten des Benutzers. Der `vm`-Loader kann durch entschlossene Angreifer
+über Host-Objekte (`Buffer`, `process`, RPC-Funktionen) potenziell umgangen
+werden. Das Permission-Modell begrenzt dann Dateisystem-/Prozesszugriffe,
+aber Netzwerk und die freigegebenen Lesepfade bleiben erreichbar. Dieses
+Restrisiko wird nicht als vollständige Isolation bezeichnet.
+
+### Broker
+
+Der Broker ist die einzige privilegierte Schnittstelle. Er prüft für jeden
+Aufruf Identität, Aktivierungsstatus, Permission, Capability und ggf.
+Nutzerzustimmung (die Zustimmung ist bereits in die aufgelöste Policy
+eingeflossen). Er protokolliert Allow/Deny und begrenzt Netzwerkaufrufe.
+Methoden sind eng zugeschnitten; es gibt keine universelle `eval`-, `require`-
+oder `ipc`-Brücke.
+
+### Kommunikationswege und Eindeutigkeit
+
+Renderer-Plugins erreichen den Broker ausschließlich über `plugin:rpc`; die
+Identität stammt aus `event.sender.id`. Main-Plugins erreichen ihn
+ausschließlich über `process.parentPort` und werden anhand ihres Host-Tokens
+zugeordnet. Broker-Pushes an Renderer und Utility-Prozess laufen über die an
+diese Identitäten gebundenen Transporte. Zwischen zwei Plugins existiert kein
+direkter Kanal; EventBus-Zustellung wird ausschließlich über
+Broker-Abonnements vermittelt, und `events.emit` ist auf den eigenen
+Namensraum beschränkt.
+
+Abonnements sind pro Ausführungskontext idempotent. Ein Renderer-Rebind, ein
+neuer Main-Host-Token oder eine neue Policy räumt die alten Abonnements,
+Provider und Transporte auf. Nach einem asynchronen Handler prüft der Broker
+die Identität erneut und beendet den Aufruf bei zwischenzeitlicher
+Deaktivierung mit `PLUGIN_INACTIVE`. Alle Broker-Pushes verwenden den
+Envelope `{ type, payload }`.
+
+Deklarierte Legacy-Hooks (`onPlay`, `onMetadata`, …) werden über die interne,
+Host-Token-authentifizierte Methode `PluginBroker.subscribeMainHooks`
+abonniert. Der Host beschränkt sie auf die bekannten Lifecycle-Events; eine
+`events`-Permission ist für diesen separaten Kanal nicht erforderlich. Der
+Broker hält die EventBus-Listener und räumt sie mit dem Main-Kontext ab. Sie
+sind Lifecycle-Callbacks, keine frei aufrufbaren RPC-Methoden, und können
+keine Broker-Operation auslösen.
+
+Der initiale Kontext (Storage, Settings, Player-/Media-Snapshot) kommt über
+`PluginBroker.getMainContextSnapshot`; die Werte sind an Host-Token,
+aktuelle Identität und die jeweilige Permission gebunden. Der Main-Host
+liest diese Daten nicht mehr direkt an der zentralen Grenze vorbei.
 
 ### Lokaler Plugin-HTTP-Server
 
-Der Server bindet an `127.0.0.1` auf einem dynamischen Port und liefert Ressourcen über GET/HEAD aus. Für echte externe Origins werden Capability-Regeln geprüft. Für opake lokale `file://`-Origins ist eine gesonderte CORS-Behandlung vorhanden.
+Der Server bindet ausschließlich an `127.0.0.1` auf einem dynamischen Port.
+Ressourcen liegen unter einem serverseitig erzeugten, unratbaren Token-Pfad.
+Zusätzlich ist jede Plugin-View-Origin genau einer Plugin-ID zugeordnet:
+Eine fremde View-Origin erhält für einen fremden Token `403`. Deaktivieren,
+Entfernen, Update und Rescan rotieren den Token und melden die Registrierung
+sofort ab.
 
-CORS ist jedoch keine Grenze gegen beliebige lokale Prozesse: Ein anderer Prozess auf demselben Rechner kann HTTP-Anfragen senden. Der dynamische Port allein ist keine Authentifizierung.
+Der Token schützt gegen enumerierbare Plugin-IDs und fremde Views, nicht gegen
+einen bereits kompromittierten lokalen Prozess, der den Token kennt. CORS ist
+keine Authentifizierung.
+
+### Netzwerk
+
+Der Broker-Client prüft jede URL und jedes Redirect-Ziel gegen die
+Plugin-Policy, löst DNS auf, lehnt private/reservierte Adressen ab und pinnt die
+geprüfte IP. Die Plugin-Session prüft zusätzlich jede tatsächliche Anfrage über
+`webRequest.onBeforeRequest`, auch direkte `fetch()`-Aufrufe aus der View.
+YouTube-Origins werden nur mit `youtube-iframe`/`youtube-api` freigegeben.
+Dynamische `googlevideo.com`-Ziele sind nur mit der separaten Capability
+`youtube-media` und ausschließlich für XHR auf `/videoplayback` aus dem echten
+YouTube-Embed-Frame erreichbar; DNS/IP-Prüfung und Redirect-Neubewertung
+bleiben aktiv. WebSession-Origins sind separat und keine allgemeinen
+API-Origins; OAuth-Origins sind ausschließlich Top-Level-Navigationen.
 
 ### Content Security Policy
 
-Die Hauptansicht erlaubt Skripte von `self` und dem Loopback-Plugin-Server. Außerdem sind unter anderem breite `media-src`- und `img-src`-Regeln sowie YouTube-Frames erlaubt. Diese Regeln erfüllen aktuelle Produktanforderungen, sind aber keine Isolation für Plugin-Code.
+Jede Plugin-View erhält eine eigene CSP. Skripte kommen nur von der eigenen
+View-Origin und dem plugin-eigenen Token-Server; Frames nur von explizit
+freigegebenen YouTube-Origins; Medien und Bilder nur von deklarierten Origins.
+Die Core-Fenster behalten ihre bestehende CSP. Eine CSP ist keine Sandbox gegen
+einen kompromittierten Chromium-Prozess.
 
-## Bedrohungen und aktuelle Einschätzung
+## Bedrohungen und Einschätzung
 
-| Bedrohung | Auswirkung | Aktueller Schutz / Einschränkung |
+| Bedrohung | Auswirkung | Schutz / Einschränkung |
 |---|---|---|
-| Bösartiges oder kompromittiertes Main-Prozess-Plugin | Zugriff auf Node.js, Dateien, Prozesse und Anwendungszustand; potenzielle vollständige Kompromittierung | Manifestprüfungen und API-Konventionen, aber keine Prozess-Sandbox |
-| Bösartiges Renderer-Plugin | Zugriff auf den gemeinsamen DOM-/Renderer-Kontext und global exponierte Preload-APIs | Context Isolation und deaktivierte Node-Integration helfen gegen direkten Node-Zugriff; sie isolieren Plugin-Skripte untereinander nicht |
-| Kompromittierte npm-Abhängigkeit | Codeausführung beim Build oder zur Laufzeit | Lockfile, CI und Dependabot; der Dependency-Audit meldet derzeit noch offene Schwachstellen |
-| Missbrauch des lokalen Plugin-HTTP-Servers | Lesen von Plugin-Ressourcen oder Missbrauch von Endpunkten aus einem lokalen Prozess | Loopback-Bindung, erlaubte Methoden und Origin-Prüfungen; keine Authentifizierung allein durch CORS |
-| Manipuliertes Radio-Metadatum oder Plugin-Inhalt | UI-Manipulation, Phishing oder Renderer-Codeausführung, falls Inhalte unsicher verarbeitet werden | CSP und bestehende Sanitization; alle dynamischen UI-Ausgaben müssen weiterhin geprüft werden |
-| Manipuliertes oder kompromittiertes Update-Artefakt | Ausführung einer schädlichen Programmversion | Release-Infrastruktur und Prüfsummen; Plugin-Updates zusätzlich mit streng validiertem Manifest, SHA-256 und optionaler Ed25519-Signatur – nicht signierte Plugin-Updates benötigen eine ausdrückliche Bestätigung |
-| Offenlegung lokaler Diagnoseinformationen | Preisgabe von Pfaden, Stationsverlauf oder anderen lokalen Daten | Diagnosefunktionen und lokale Speicherung; Export und Weitergabe sollten bewusst durch den Benutzer erfolgen |
+| Bösartiges Main-Plugin | Dateisystem-/Prozesszugriff mit Benutzerrechten, potenziell vollständige Kompromittierung | Utility-Prozess, eingeschränkter Loader, Broker-RPC, Host-Token; **keine OS-Sandbox, vm-Ausbruch möglich** |
+| Bösartiges Renderer-Plugin | Zugriff auf fremde Plugin-Daten oder Core-APIs | eigene sandboxed View, eigene Session, minimales Preload, Broker-Identität aus WebContents-ID, CSP |
+| Gefälschte Plugin-ID / fremder IPC-Aufruf | Ausführung privilegierter Operationen unter fremder Identität | Broker ignoriert übermittelte IDs; WebContents-/Host-Token-Bindung; Test A/B |
+| Fremde Assets lesen | Preisgabe von Plugin-Dateien | Token-Pfad + View-Origin-Bindung + Pfad-/Symlink-Schutz |
+| Fremde Einstellungen/Storage lesen oder ändern | Datenmanipulation, Rechteausweitung | plugin-eigene Namespaces, geschützte Core-/Sicherheitsschlüssel, Broker-Tests |
+| Fremde Provider übernehmen | Player-Übernahme, Absturz anderer Plugins | Owner-Prüfung in `PlayerManager` und Broker, Dispose bei Deaktivierung |
+| Fremde WebSession verwenden | Session-/Token-Diebstahl | Session-Partition pro Plugin, authentifizierte Plugin-ID, getrennte Origins |
+| Unberechtigte externe Requests / SSRF | Zugriff auf interne Dienste, Datenabfluss | Origin-Allowlist, Redirect-Prüfung, DNS-/Private-IP-Block, Session-Request-Prüfung |
+| YouTube-/OAuth-Regression | Funktionsverlust | Capability-Origins, eigene WebSession, gezielte CSP-Freigaben; realer YouTube-/OAuth-Lauf auf diesem Host nicht durchgeführt |
+| Kompromittierte npm-Abhängigkeit | Codeausführung beim Build oder zur Laufzeit | Lockfile, CI, Dependabot; offene npm-Hinweise bleiben sichtbar |
+| Manipuliertes Update-Artefakt | Ausführung einer schädlichen Version | HTTPS, Manifestvalidierung, SHA-256/Ed25519, ZIP-/Pfadschutz, Rollback |
+| Plugin-Absturz/Endlosschleife | Anwendungsausfall | eigener Utility-Prozess, Crash-Erkennung, begrenzte Neustarts, Broker-Dispose |
+| Offenlegung von Diagnoseinformationen | Preisgabe lokaler Pfade/Daten | Diagnose nur im Settings-Kontext, Export durch Benutzer |
 
-## Vorhandene Schutzmaßnahmen
+## Implementierte Schutzmaßnahmen
 
-- `contextIsolation: true` und `nodeIntegration: false` in Haupt- und Einstellungsfenster;
-- Content Security Policy; `webSecurity` wird nicht deaktiviert;
-- Preload-APIs werden über `contextBridge` statt durch direkte Freigabe von `ipcRenderer` bereitgestellt;
-- Plugin-HTTP-Server bindet nur an Loopback, erlaubt nur GET/HEAD für Ressourcen und prüft externe Origins anhand von Capabilities;
-- Tests prüfen unter anderem Renderer-Plugin-Laden, CSP-Verhalten, Plugin-Navigation und den Loopback-Server;
-- **Plugin-Updates:** ausschließlich HTTPS mit öffentlicher DNS-Auflösung (Schutz vor SSRF/DNS-Rebinding), Größen- und Timeout-Limits, strikte Manifest-Validierung (unbekannte Felder werden abgelehnt), SHA-256- und optionale Ed25519-Prüfung, ZIP-Schutz gegen Path Traversal/ZIP Slip/Symlinks, atomare Installation mit Backup und Rollback, Bestätigung neuer Berechtigungen;
-- **Lokalisierung:** Kataloge werden ausschließlich aus `userData/localization/` gelesen, Plugin- und Theme-Zugriffe sind auf den eigenen Namensraum beschränkt, Übersetzungen sind reine Daten und werden nie ausgeführt, Schreibzugriffe gibt es nur im Core;
-- CI, Lockfile, Dependabot und SHA-256-Prüfsummen für Release-Artefakte.
+- Renderer-Plugin-Isolation mit eigenem `WebContentsView`, Session, Preload,
+  Origin und CSP;
+- Main-Plugin-Isolation im Utility-Prozess mit eingeschränktem Loader;
+- zentraler Broker mit Identität aus WebContents-ID bzw. Host-Token;
+- idempotente, kontextgebundene Abonnements und Cleanup bei Rebind,
+  Policy-Ersetzung und Deaktivierung;
+- erneute Identitätsprüfung nach asynchronen Handlern (fail closed);
+- einheitlicher Push-Envelope für alle Broker- und Hook-Nachrichten;
+- Capability-/Permission-Prüfung am tatsächlichen Zugriffspunkt;
+- Plugin-eigene Storage-/Settings-/Asset-/Provider-/WebSession-Namespaces;
+- Token-HTTP-Server mit View-Origin-Bindung und sofortiger Abmeldung;
+- Netzwerk-Origin-Allowlist, Redirect-Prüfung, DNS-Pinning und
+  Private-IP-Schutz;
+- Lifecycle-Cleanup bei Deaktivierung, Entfernung, Update, Rescan und Crash;
+- Rate-Limits und Audit-Log für Broker-Aufrufe;
+- automatisierte Angriffs-, Funktions-, Performance- und Electron-Tests.
 
-Diese Maßnahmen reduzieren bestimmte Risiken, bedeuten aber **nicht**, dass Plugins aktuell sicher isoliert oder gefahrlos aus beliebigen Quellen installierbar sind.
+## Verbleibende Risiken
 
-## Priorisierte nächste Maßnahmen
-
-### Priorität 0 – Plugin-Vertrauensmodell klarstellen
-
-1. Plugins aus nicht vertrauenswürdigen Quellen bis zur Isolation als nicht sicher behandeln.
-2. Das Plugin-SDK so gestalten, dass Main-Prozess-Plugins nicht direkt mit `require()` in den Hauptprozess geladen werden, sondern über einen eingeschränkten IPC-/RPC-Vertrag in einem separaten Prozess laufen.
-3. Renderer-Plugins in isolierten Frames mit restriktiven Sandbox-Attributen ausführen und Nachrichten anhand eines Schemas validieren.
-4. Preload-Funktionen nach Fenster und Plugin-Fähigkeit begrenzen, statt allen Renderer-Skripten dieselbe globale API zu geben.
-
-### Priorität 1 – Electron und lokale Ressourcen härten
-
-1. `sandbox: true` für beide BrowserWindows in einem separaten Kompatibilitätsschritt testen; erst nach erfolgreichen Plugin-, Audio- und Settings-Tests übernehmen.
-2. CSP-Ausnahmen für Bilder, Medien und Frames minimieren, soweit Senderlogos, Radiostreams und MediaHub weiterhin funktionieren.
-3. Den lokalen Plugin-HTTP-Server zusätzlich mit kurzlebigen, nicht erratbaren Zugriffstokens beziehungsweise einer gleichwertigen Request-Bindung absichern und Pfadauflösung gegen Traversal testen.
-4. Für Plugins eine explizite Vertrauens-/Installationsentscheidung etablieren; Hash- und Signaturprüfung für Plugin-Updates sind umgesetzt, eine verpflichtende Signatur für alle Kanäle bleibt offen.
-
-### Priorität 1 – Lieferkette und Releases
-
-1. Die aktuell gemeldeten npm-Schwachstellen triagieren und beheben; der CI-Audit ist vorerst sichtbar, aber nicht blockierend.
-2. FFmpeg-Binärdateien und Drittanbieter-Lizenzpflichten pro veröffentlichtem Artefakt verifizieren.
-3. Code-Signing, Release-Prüfsummen und deren Verifikation in die Release-Strategie aufnehmen.
+1. **Keine vollständige OS-Sandbox für Main-Plugins.** Ein Utility-Prozess
+   teilt Benutzerrechte; das Node-Permission-Modell begrenzt Dateisystem und
+   Prozesszugriffe, ist aber keine OS-Sandbox gegen beliebigen nativen Code.
+2. **vm-Ausbruch.** Host-Objekte im Plugin-Kontext können theoretisch genutzt
+   werden, um an der Allowlist vorbei Node-Funktionen zu erreichen. Das
+   Permission-Modell blockiert dann Schreibzugriffe/Prozesse außerhalb der
+   freigegebenen Pfade, aber nicht alle APIs (u. a. Netzwerk).
+3. **Chromium-Angriffsfläche.** Die Renderer-Sandbox ist so stark wie Chromium;
+   ein 0-day ist nicht ausgeschlossen.
+4. **Core-Fenster bleiben `sandbox: false`.** Sie führen zwar keinen
+   Plugin-Code mehr aus, bleiben aber privilegierte Renderer.
+5. **Netzwerk ist logisch, nicht physisch getrennt.** Die Policy wird im
+   Main-Prozess und in der Plugin-Session durchgesetzt; ein kompromittierter
+   Main-Prozess könnte theoretisch daran vorbei operieren.
+6. **Session-Netzwerkprüfung ist TOCTOU-anfällig.** Die Electron-Session prüft
+   DNS vor der Anfrage, pinnt die Verbindung aber nicht selbst; Chromium kann
+   den Namen danach erneut auflösen. Der Broker-Client pinnt; direkte
+   Renderer-Requests haben diese Lücke.
+7. **YouTube/OAuth/Radio wurden auf diesem Host nicht sichtbar durchgespielt.**
+   Die automatisierten Tests prüfen die Isolationsgrenzen und den
+   Utility-Prozess, nicht jeden externen Anbieterfluss.
+8. **Main-Prozess-Vertrauensgrenze.** Broker, `PluginViewHost` und
+   `MainPluginHost` laufen im selben privilegierten Main-Prozess. Die
+   Identitäts-, Rechte- und Lifecycle-Prüfungen sind dort technisch
+   durchgesetzt, können aber von einem bereits kompromittierten Main-Prozess
+   umgangen werden.
+9. **Interne Hook-Subscriptions sind keine RPC-Methoden.** Sie werden über den
+   Broker gehalten und mit dem Main-Kontext abgeräumt, unterliegen aber nicht
+   den normalen RPC-Rate-Limits. Sie sind Lifecycle-Callbacks und keine
+   privilegierten Anfragen.
 
 ## Akzeptanzkriterien für eine spätere Sicherheitsfreigabe
 
-- Main-Prozess-Plugins können nicht direkt auf Node.js oder das Dateisystem zugreifen.
-- Renderer-Plugins haben isolierte DOM-/JavaScript-Kontexte und nur explizit freigegebene APIs.
-- IPC-Handler validieren Absender, Payloads und Berechtigungen serverseitig.
-- Tests decken unerlaubte IPC-Aufrufe, Pfad-Traversal, lokale HTTP-Missbrauchsversuche und CSP-Regressionsfälle ab.
-- Hohe/kritische Abhängigkeitslücken sind behoben oder nachvollziehbar begründet und dokumentiert.
-- Die ausgelieferten Binärdateien und deren Lizenz-/Update-Integrität sind überprüft.
+- Main-Plugins laufen in einer echten OS-Sandbox mit minimalen Rechten.
+- Renderer-Plugins haben nachweislich keine gemeinsamen Kontexte oder
+  Session-Daten.
+- IPC-/Broker-Handler validieren Absender, Payloads und Rechte serverseitig.
+- Angriffstests decken fremde IDs, Assets, Storage, Settings, Provider,
+  Sessions und Netzwerkziele ab.
+- YouTube, OAuth und Radio werden auf Windows und Linux real durchgespielt.
+- Hohe/kritische Abhängigkeitslücken sind behoben oder begründet.
+- Release-Artefakte und Lizenzen sind verifiziert.
 
-Bis diese Kriterien erfüllt sind, sollte WebRadio nicht mit dem Versprechen beworben werden, dass Drittanbieter-Plugins vollständig sandboxed oder sicher isoliert seien.
+Bis dahin darf WebRadio nicht mit dem Versprechen beworben werden, dass
+Drittanbieter-Plugins vollständig sandboxed oder sicher isoliert seien.

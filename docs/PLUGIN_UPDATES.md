@@ -204,12 +204,22 @@ sind. Fehlt eine Pflichtabhängigkeit, wird das Update nicht angeboten
 
 ## Berechtigungen
 
-Ändern sich Berechtigungen gegenüber der installierten Version, zeigt die
-Anwendung die Differenz vor der Installation an:
+Ändern sich Rechte gegenüber der installierten Version, zeigt die Anwendung
+die Differenz vor der Installation an. Bestätigt werden müssen jeweils getrennt:
 
-* **hinzugefügte** Berechtigungen und Fähigkeiten müssen ausdrücklich bestätigt
-  werden – ohne Bestätigung wird nichts installiert,
-* **entfernte** Berechtigungen werden nur informativ genannt.
+* **hinzugefügte** Berechtigungen (`approvedPermissions`),
+* **hinzugefügte** Capabilities (`approvedCapabilities`),
+* **hinzugefügte** Web-Session-Origins (`approvedWebSessionOrigins`),
+* **hinzugefügte** externe Origins (`approvedExternalOrigins`),
+* **entfernte** Rechte werden nur informativ genannt.
+
+Ohne die jeweils passende Bestätigung wird nichts installiert
+(`permissions_not_approved`). Die Prüfung erfolgt zweimal: im Update-Dienst vor
+dem Download und erneut im tatsächlichen Installationspfad
+(`PluginPackageInstaller`) gegen die `plugin.json` des Pakets. Bestätigte,
+zustimmungspflichtige Rechte werden nach erfolgreicher Installation in
+`userData/plugin-consents.json` gespeichert, damit der Loader sie nicht sofort
+wieder zurückhält.
 
 Das Paket darf keine anderen Rechte deklarieren als das geprüfte Manifest,
 sonst wird die Installation abgelehnt.

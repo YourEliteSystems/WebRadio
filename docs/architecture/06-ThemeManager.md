@@ -35,12 +35,22 @@ ThemeManager
 
 ├── ThemeLoader
 ├── ThemeValidator
-└── ThemeRegistry
+├── ScssCompiler
+└── ThemeTokens
 ```
 
 Each component performs a specific task during the theme lifecycle.
 
-> **Hinweis:** `ThemeRuntime` ist in WebRadio 1.0.7-alpha.5 nicht mehr Teil des Theme-Systems. CSS-basierte Themes werden über Theme-Management und Renderer-Anwendung geladen, ohne eine separate Runtime-Komponente.
+Discovery and stylesheet processing are separate steps:
+
+* `discoverThemeManifests()` reads and validates `theme.json` only. `install.json` is
+  never consulted by the runtime.
+* `resolveThemeStyles()` resolves a plain CSS entry or compiles a SCSS entry through
+  `ScssCompiler`.
+* `ThemeTokens` validates token declarations and renders CSS custom properties and
+  SCSS variables.
+
+> **Hinweis:** `ThemeRuntime` ist in WebRadio 1.0.8-rc.1 nicht mehr Teil des Theme-Systems. CSS-basierte Themes werden über Theme-Management und Renderer-Anwendung geladen, ohne eine separate Runtime-Komponente.
 ---
 
 # Theme Lifecycle
@@ -137,6 +147,70 @@ Only one theme can be active at a time.
 Changing the active theme updates the application's visual appearance without restarting WebRadio whenever possible.
 
 The ThemeManager coordinates the activation process and ensures that the selected theme is applied consistently.
+
+---
+
+# SCSS Pipeline
+
+Themes may declare `"styles": { "entry": "styles/main.scss" }`. The ThemeLoader
+compiles that entry to a single CSS file and hands the resulting path to the
+renderer; the renderer never executes SCSS or compiler code.
+
+* Partials and `@use` / `@import` inside the theme directory are supported
+* Imports that resolve outside the theme directory are rejected
+* Token declarations are emitted as CSS custom properties and made available as SCSS
+  variables (`@use "webradio:tokens"`)
+* Compiler errors are returned as data; they never throw into the renderer
+
+---
+
+# Caching
+
+The compiled CSS is cached in memory and on disk below
+`userData/theme-cache/<source>-<id>/`.
+
+* The cache key includes theme path, entry path, theme version and token hash
+* Every loaded SCSS dependency is tracked by path, mtime and size
+* A cache entry is reused only while all dependencies are unchanged
+* Corrupt metadata is ignored and rebuilt atomically
+* A failed compilation never overwrites the last valid CSS output
+
+---
+
+# Development Watch
+
+In development the ThemeLoader watches SCSS/Sass files and `theme.json`. Changes are
+debounced and trigger a ThemeManager rescan. Generated CSS, source maps and cache
+metadata are ignored, so compilation cannot trigger a reload loop. Watchers are
+closed on shutdown and before a new watch cycle starts.
+
+---
+
+# Theme Activation and Disabling
+
+Theme packages can be disabled through the package layer. The installation state
+is not read by the theme runtime; `Application` translates it into a plain
+exclusion list (`ThemeManager.setDisabledThemes(ids)`) over the runtime callback.
+Disabled themes are not registered, not returned by `theme:get`, rejected by
+`theme:setActive`, and skipped by fallback selection. Re-enabling a theme reloads
+it without a restart. `setDisabledThemes()` only reloads when the list actually
+changed.
+
+When the active theme is changed, removed or disabled, `themes:changed` carries
+`changed`, `removed` and `disabled` IDs. `themeHandlers` resolves the active theme
+again, persists the fallback ID to the settings and broadcasts `theme:changed`,
+so the renderer never keeps a link to a deleted stylesheet until restart.
+
+---
+
+# Fallback and Error Handling
+
+A theme that fails validation or has no usable stylesheet is marked as `broken` and
+logged. An SCSS failure with a valid local CSS entry is `degraded`: the CSS fallback
+is used, but the theme does not count as a healthy active theme. `broken` and
+`degraded` themes remain discoverable (so the user can fix or remove them) but are
+not selected automatically. The boot normalizer persists a valid fallback and emits
+exactly one `themechange`; the next successful compilation clears the error state.
 
 ---
 

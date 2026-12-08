@@ -154,6 +154,57 @@ Additional CSS files may be imported from there.
 
 ---
 
+## styles
+
+The `styles` object declares a single stylesheet entry point. It supports SCSS,
+Sass and plain CSS:
+
+```json
+{
+    "styles": {
+        "entry": "styles/main.scss"
+    }
+}
+```
+
+Rules:
+
+* `styles.entry` must be a safe relative path ending in `.scss`, `.sass` or `.css`
+* Partials (`_variables.scss`) and `@use` / `@import` inside the theme directory are supported
+* Imports may never leave the theme directory
+* `styles.entry` takes precedence over `css`; `css` (or `style.css`) remains the fallback stylesheet
+* SCSS is compiled to CSS; compiled files and cache metadata are written to
+  `userData/theme-cache/<source>-<id>/`, never into the theme directory
+* A broken SCSS entry does not break the renderer: the theme falls back to its CSS
+  stylesheet or the Default theme, and the error is reported in the Theme Manager
+
+Themes without a `styles` object keep using `css` unchanged.
+
+---
+
+## tokens
+
+Optional design tokens. WebRadio validates them and exposes them both as CSS custom
+properties and as SCSS variables:
+
+```json
+{
+    "tokens": {
+        "accentColor": "#6366f1",
+        "radius": "10px"
+    }
+}
+```
+
+Rules:
+
+* Keys are normalized to kebab-case (`accentColor` becomes `--accent-color`)
+* Values may not contain CSS blocks, `url(...)`, `@import` or `javascript:`
+* In SCSS entries, `$accent-color` is available; `@use "webradio:tokens"` also
+  provides the `apply-tokens` mixin
+
+---
+
 ## preview
 
 An optional preview image shown inside the Theme Manager.
@@ -266,7 +317,8 @@ Validation includes:
 * JSON syntax
 * Duplicate theme IDs
 * Version format
-* CSS file exists
+* CSS/SCSS entry path is safe and inside the theme directory
+* Token names and values
 * Compatibility information
 
 Themes with invalid manifests are rejected.

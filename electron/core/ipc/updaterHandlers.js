@@ -36,10 +36,28 @@
 
 const { ipcMain } = require("electron");
 const updateManager = require("../updates");
+const { requireSettingsSender } = require("./ipcTrust");
 const LogManager = require("../diagnostics/logging/LogManager");
 const ChannelMetadata = require("../updates/ChannelMetadata");
 
 const logger = LogManager.getLogger("UpdaterHandlers");
+
+function settingsOnly(operation, handler) {
+    return (event, ...args) => {
+        try {
+            requireSettingsSender(event, operation);
+        } catch (error) {
+            return {
+                ok: false,
+                error: {
+                    code: "UPDATER_PERMISSION_DENIED",
+                    message: error.message
+                }
+            };
+        }
+        return handler(event, ...args);
+    };
+}
 
 function registerUpdaterHandlers() {
     // ─────────────────────────────────────────
@@ -58,7 +76,7 @@ function registerUpdaterHandlers() {
         }
     });
 
-    ipcMain.handle("updates:check", async () => {
+    ipcMain.handle("updates:check", settingsOnly("updates:check", async () => {
         try {
             const result = await updateManager.updateManager.checkForUpdates();
             return { ok: true, result };
@@ -69,9 +87,9 @@ function registerUpdaterHandlers() {
                 error: { code: "CHECK_FAILED", message: "Update-Check fehlgeschlagen" }
             };
         }
-    });
+    }));
 
-    ipcMain.handle("updates:download", async () => {
+    ipcMain.handle("updates:download", settingsOnly("updates:download", async () => {
         try {
             const result = await updateManager.updateManager.downloadUpdate();
             return { ok: true, result };
@@ -82,9 +100,9 @@ function registerUpdaterHandlers() {
                 error: { code: "DOWNLOAD_FAILED", message: "Download fehlgeschlagen" }
             };
         }
-    });
+    }));
 
-    ipcMain.handle("updates:install", async () => {
+    ipcMain.handle("updates:install", settingsOnly("updates:install", async () => {
         try {
             const result = await updateManager.updateManager.installUpdate();
             return { ok: true, result };
@@ -95,7 +113,7 @@ function registerUpdaterHandlers() {
                 error: { code: "INSTALL_FAILED", message: "Installation fehlgeschlagen" }
             };
         }
-    });
+    }));
 
     ipcMain.handle("updates:get-channel", () => {
         return { ok: true, channel: updateManager.updateManager.getChannel() };
@@ -105,7 +123,7 @@ function registerUpdaterHandlers() {
         return { ok: true, channel: updateManager.updateManager.getStoredChannel() };
     });
 
-    ipcMain.handle("updates:set-channel", async (_event, channel) => {
+    ipcMain.handle("updates:set-channel", settingsOnly("updates:set-channel", async (_event, channel) => {
         try {
             if (typeof channel !== "string") {
                 return {
@@ -127,7 +145,7 @@ function registerUpdaterHandlers() {
                 channel: updateManager.updateManager.getChannel()
             };
         }
-    });
+    }));
 
     ipcMain.handle("updates:get-current-version", () => {
         return {
@@ -147,10 +165,10 @@ function registerUpdaterHandlers() {
         return { ok: true, isPrerelease: updateManager.updateManager.isPrerelease() };
     });
 
-    ipcMain.handle("updates:mark-notified", () => {
+    ipcMain.handle("updates:mark-notified", settingsOnly("updates:mark-notified", () => {
         updateManager.updateManager.markCurrentVersionAsNotified();
         return { ok: true };
-    });
+    }));
 
     ipcMain.handle("updates:get-available-info", () => {
         const m = updateManager.updateManager;
@@ -203,15 +221,15 @@ function registerUpdaterHandlers() {
         return { ok: true, enabled: updateManager.updateManager.getAutoCheck() };
     });
 
-    ipcMain.handle("updates:set-auto-check", (_event, enabled) => {
+    ipcMain.handle("updates:set-auto-check", settingsOnly("updates:set-auto-check", (_event, enabled) => {
         const result = updateManager.updateManager.setAutoCheck(enabled);
         return { ok: true, enabled: result };
-    });
+    }));
 
-    ipcMain.handle("updates:dismiss-later", () => {
+    ipcMain.handle("updates:dismiss-later", settingsOnly("updates:dismiss-later", () => {
         const state = updateManager.updateManager.dismissUpdateForLater();
         return { ok: true, state };
-    });
+    }));
 
     // ─────────────────────────────────────────
     // Legacy-Kanäle (Abwärtskompatibilität)
@@ -220,7 +238,7 @@ function registerUpdaterHandlers() {
     // Diese Kanäle bleiben erhalten, damit bestehender Renderer-Code
     // (z.B. useUpdateInfo.js) nicht bricht.
 
-    ipcMain.handle("updater:check", async () => {
+    ipcMain.handle("updater:check", settingsOnly("updater:check", async () => {
         try {
             const result = await updateManager.updateManager.checkForUpdates();
             if (result && result.status === "available") {
@@ -240,9 +258,9 @@ function registerUpdaterHandlers() {
             logger.error(`updater:check (legacy): ${err.message}`);
             return { available: false };
         }
-    });
+    }));
 
-    ipcMain.handle("updater:install", async () => {
+    ipcMain.handle("updater:install", settingsOnly("updater:install", async () => {
         try {
             const m = updateManager.updateManager;
             if (m.isDownloaded()) {
@@ -255,7 +273,7 @@ function registerUpdaterHandlers() {
             logger.error(`updater:install (legacy): ${err.message}`);
             return { ok: false, error: err.message };
         }
-    });
+    }));
 
     ipcMain.handle("app:version", () => {
         return updateManager.updateManager.getCurrentVersion();

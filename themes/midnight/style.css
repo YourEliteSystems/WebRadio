@@ -1,0 +1,46 @@
+:root {
+  /* Midnight Theme - Tiefes Navy mit violetten und blauen Akzenten */
+
+  /* Background Colors */
+  --bg-main: #0a1929;
+  --bg-sidebar: rgba(10, 25, 41, 0.9);
+  --bg-card: rgba(26, 35, 50, 0.75);
+  --bg-card-hover: rgba(38, 50, 70, 0.85);
+
+  /* Titlebar */
+  --titlebar-bg: #07101a;
+
+  /* Text Colors */
+  --text-main: #e8eaf6;
+  --text-muted: #9fa8da;
+
+  /* Plugin View Fallbacks */
+  --bg: #0a1929;
+  --text: #e8eaf6;
+
+  /* Accent Colors - Purple/Blue */
+  --accent-color: #7c3aed;
+  --accent-hover: #6d28d9;
+  --accent-glow: rgba(124, 58, 237, 0.35);
+
+  /* Border Colors */
+  --border-color: rgba(124, 58, 237, 0.15);
+  --glass-border: 1px solid rgba(124, 58, 237, 0.15);
+
+  /* Release Channel Colors */
+  --release-alpha: #ef4444;
+  --release-beta: #f59e0b;
+  --release-rc: #8b5cf6;
+  --release-stable: #22c55e;
+
+  /* Shadows */
+  --shadow-sm: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -1px rgba(0, 0, 0, 0.2);
+  --shadow-glow: 0 0 15px rgba(124, 58, 237, 0.3);
+
+  /* Transition */
+  --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Additional Variables */
+  --font-family: 'Inter', system-ui, sans-serif;
+  --channel-icon-color: #7c3aed;
+}

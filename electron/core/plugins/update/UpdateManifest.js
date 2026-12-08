@@ -17,13 +17,14 @@
 
 const semver = require("./PluginSemver");
 const PluginPermissions = require("../PluginPermissions");
+const PluginOrigins = require("../PluginOrigins");
 const CapabilityRegistry = require("../CapabilityRegistry");
+const { isValidId: isValidPackageId } = require("../../packages/PackageModel");
 
 const SCHEMA_VERSION = 1;
 const MAX_PACKAGE_BYTES = 64 * 1024 * 1024;
 const MAX_CHANGELOG_LENGTH = 8000;
 const ALLOWED_CHANNELS = ["stable", "beta", "alpha"];
-const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const KEY_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const ORIGIN_PATTERN = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/;
 
@@ -39,6 +40,7 @@ const ALLOWED_FIELDS = new Set([
   "permissions",
   "capabilities",
   "webSessionOrigins",
+  "externalOrigins",
   "signature"
 ]);
 
@@ -111,7 +113,7 @@ function validate(manifest, options = {}) {
   }
 
   const pluginId = manifest.pluginId;
-  if (typeof pluginId !== "string" || !PLUGIN_ID_PATTERN.test(pluginId)) {
+  if (!isValidPackageId(pluginId)) {
     errors.push(error("invalid_plugin_id", "pluginId", "pluginId ist ungültig."));
   } else if (options.installedManifest && options.installedManifest.id !== pluginId) {
     errors.push(error(
@@ -179,7 +181,7 @@ function validate(manifest, options = {}) {
             errors.push(error("unknown_field", `${field}.${key}`, `Unbekanntes Feld: ${field}.${key}`));
           }
         }
-        if (typeof dependency.id !== "string" || !PLUGIN_ID_PATTERN.test(dependency.id)) {
+        if (!isValidPackageId(dependency.id)) {
           errors.push(error("invalid_dependency_id", `${field}.id`, "Abhängigkeits-ID ist ungültig."));
         } else if (seen.has(dependency.id)) {
           errors.push(error("duplicate_dependency", `${field}.id`, `Doppelte Abhängigkeit: ${dependency.id}`));
@@ -203,10 +205,8 @@ function validate(manifest, options = {}) {
     if (!isStringArray(manifest.permissions, 32, 64)) {
       errors.push(error("invalid_permissions", "permissions", "permissions muss eine Liste von Zeichenketten sein."));
     } else {
-      for (const permission of manifest.permissions) {
-        if (!PluginPermissions.VALID_PERMISSIONS.includes(permission) && permission !== "*") {
-          errors.push(error("unknown_permission", "permissions", `Unbekannte Berechtigung: ${permission}`));
-        }
+      for (const permission of PluginPermissions.getUnsupportedPermissions(manifest.permissions)) {
+        errors.push(error("unknown_permission", "permissions", `Unbekannte Berechtigung: ${permission}`));
       }
       if (new Set(manifest.permissions).size !== manifest.permissions.length) {
         errors.push(error("duplicate_permission", "permissions", "permissions enthält Duplikate."));
@@ -233,6 +233,19 @@ function validate(manifest, options = {}) {
       for (const origin of manifest.webSessionOrigins) {
         if (!isExactHttpsOrigin(origin)) {
           errors.push(error("invalid_web_origin", "webSessionOrigins", `Ungültige Origin: ${origin}`));
+        }
+      }
+    }
+  }
+
+  if (manifest.externalOrigins !== undefined) {
+    if (!isStringArray(manifest.externalOrigins, PluginOrigins.MAX_EXTERNAL_ORIGINS, 255)) {
+      errors.push(error("invalid_external_origins", "externalOrigins", "externalOrigins ist ungültig."));
+    } else {
+      const validation = PluginOrigins.validateExternalOrigins(manifest.externalOrigins);
+      if (!validation.valid) {
+        for (const message of validation.errors) {
+          errors.push(error("invalid_external_origin", "externalOrigins", message));
         }
       }
     }
@@ -273,12 +286,16 @@ function validate(manifest, options = {}) {
  * werden; entfernte Rechte werden nur informativ gemeldet.
  */
 function diffPermissions(installedManifest = {}, nextManifest = {}) {
-  const before = new Set(
+  // Compare effective permissions, not syntax. A wildcard and its expanded
+  // explicit list describe the same runtime grant and must not look like a
+  // permission escalation. The legacy http-origin marker is preserved by the
+  // expansion so a plugin can keep its local HTTP environment.
+  const before = new Set(PluginPermissions.expandPermissions(
     Array.isArray(installedManifest.permissions) ? installedManifest.permissions : []
-  );
-  const after = new Set(
+  ));
+  const after = new Set(PluginPermissions.expandPermissions(
     Array.isArray(nextManifest.permissions) ? nextManifest.permissions : []
-  );
+  ));
   const added = [...after].filter((permission) => !before.has(permission));
   const removed = [...before].filter((permission) => !after.has(permission));
   const beforeCapabilities = new Set(
@@ -287,14 +304,38 @@ function diffPermissions(installedManifest = {}, nextManifest = {}) {
   const afterCapabilities = new Set(
     Array.isArray(nextManifest.capabilities) ? nextManifest.capabilities : []
   );
+  const addedCapabilities = [...afterCapabilities]
+    .filter((capability) => !beforeCapabilities.has(capability));
+  const removedCapabilities = [...beforeCapabilities]
+    .filter((capability) => !afterCapabilities.has(capability));
+
+  // Neue WebSession-Origins und neue externe Origins sind ebenso
+  // sicherheitsrelevant wie neue Permissions: sie erweitern den Kreis der
+  // erreichbaren Dienste. Ein Update darf sie nicht unbemerkt einführen.
+  const diffList = (before, after) => {
+    const beforeSet = new Set(Array.isArray(before) ? before : []);
+    const afterSet = new Set(Array.isArray(after) ? after : []);
+    return {
+      added: [...afterSet].filter((item) => !beforeSet.has(item)),
+      removed: [...beforeSet].filter((item) => !afterSet.has(item))
+    };
+  };
+  const webSessionOrigins = diffList(installedManifest.webSessionOrigins, nextManifest.webSessionOrigins);
+  const externalOrigins = diffList(installedManifest.externalOrigins, nextManifest.externalOrigins);
+
   return {
     added,
     removed,
-    addedCapabilities: [...afterCapabilities].filter((capability) => !beforeCapabilities.has(capability)),
-    removedCapabilities: [...beforeCapabilities].filter((capability) => !afterCapabilities.has(capability)),
+    addedCapabilities,
+    removedCapabilities,
+    addedWebSessionOrigins: webSessionOrigins.added,
+    removedWebSessionOrigins: webSessionOrigins.removed,
+    addedExternalOrigins: externalOrigins.added,
+    removedExternalOrigins: externalOrigins.removed,
     changed: added.length > 0 || removed.length > 0 ||
-      beforeCapabilities.size !== afterCapabilities.size ||
-      [...afterCapabilities].some((capability) => !beforeCapabilities.has(capability))
+      addedCapabilities.length > 0 || removedCapabilities.length > 0 ||
+      webSessionOrigins.added.length > 0 || webSessionOrigins.removed.length > 0 ||
+      externalOrigins.added.length > 0 || externalOrigins.removed.length > 0
   };
 }
 

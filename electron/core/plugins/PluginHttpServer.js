@@ -12,8 +12,11 @@
 const http   = require("http");
 const fs     = require("fs");
 const path   = require("path");
+const crypto = require("crypto");
 const LogManager = require("../diagnostics/logging/LogManager");
 const PluginPermissions = require("./PluginPermissions");
+const FilesPolicy = require("../packages/FilesPolicy");
+const { isValidId } = require("../packages/packageId");
 
 const logger = LogManager.getLogger("PluginHttpServer");
 
@@ -69,7 +72,36 @@ class PluginHttpServer {
   constructor() {
     this._server  = null;
     this._port    = null;
+    // pluginId -> { root, capabilities, origins, token }
     this._plugins = new Map();
+    // token -> pluginId. Der Token wird ausschließlich serverseitig vergeben
+    // und ist der einzige gültige URL-Bestandteil. Eine Renderer- oder
+    // Plugin-seitig übergebene Plugin-ID ist niemals eine Zugriffsberechtigung.
+    this._tokens  = new Map();
+    // viewOrigin -> pluginId. Jede isolierte Plugin-View hat eine eigene
+    // Custom-Protocol-Origin (webradio-plugin://…). Der Main-Prozess trägt sie
+    // hier ein; nur die eigene Origin darf die eigenen Token-Assets laden.
+    this._viewOrigins = new Map();
+  }
+
+  /**
+   * Registriert die unverwechselbare Origin einer Plugin-View.
+   * @param {string} origin
+   * @param {string} pluginId
+   */
+  registerViewOrigin(origin, pluginId) {
+    if (typeof origin !== "string" || !origin.startsWith("webradio-plugin://")) return false;
+    if (!isValidId(pluginId)) return false;
+    this._viewOrigins.set(origin, pluginId);
+    return true;
+  }
+
+  unregisterViewOrigin(origin) {
+    return this._viewOrigins.delete(origin);
+  }
+
+  getPluginIdForViewOrigin(origin) {
+    return this._viewOrigins.get(origin) || null;
   }
 
   async start() {
@@ -105,6 +137,11 @@ class PluginHttpServer {
 
     this._server = null;
     this._port   = null;
+    // Registrierungen und Tokens gelten nur für die Laufzeit dieses Servers.
+    // Nach einem Stop darf keine alte URL oder View-Origin weiter gültig erscheinen.
+    this._plugins.clear();
+    this._tokens.clear();
+    this._viewOrigins.clear();
   }
 
   getUrl() {
@@ -117,6 +154,27 @@ class PluginHttpServer {
   }
 
   /**
+   * Liefert den serverseitig vergebenen Token eines registrierten Plugins.
+   * Der Token ist kein Geheimnis für den Renderer, sondern der einzige
+   * gültige URL-Bestandteil; er wird niemals geloggt.
+   */
+  getPluginToken(pluginId) {
+    if (typeof pluginId !== "string" || !isValidId(pluginId)) return null;
+    return this._plugins.get(pluginId)?.token || null;
+  }
+
+  /**
+   * Der Asset-Server bedient ausschließlich die exakt registrierte lokale
+   * Origin. Ein fremder Host-Header (localhost, [::1], DNS-Name) wird vor
+   * jeder Auslieferung abgelehnt.
+   */
+  _checkHostPolicy(req) {
+    if (!this._port) return false;
+    const host = req.headers.host;
+    return typeof host === "string" && host === `127.0.0.1:${this._port}`;
+  }
+
+  /**
    * Liefert die aktuell gebundene Adresse (nur Loopback erlaubt).
    * Wird u. a. von Tests genutzt, um die Bindung zu verifizieren.
    */
@@ -126,28 +184,106 @@ class PluginHttpServer {
     return address ? address.address : null;
   }
 
-  servePlugin(pluginId, pluginPath, capabilities = []) {
-    const resolved = path.resolve(pluginPath);
-    if (!fs.existsSync(resolved)) {
-      logger.warn(`servePlugin(${pluginId}): Pfad existiert nicht: ${resolved}`);
-      return;
+  /**
+   * Registriert ein Plugin zur Auslieferung.
+   *
+   * @param {string} pluginId
+   * @param {string} pluginPath
+   * @param {string[]} capabilities  Gewährte Capabilities
+   * @param {{origins?: string[], token?: string}} [options]
+   * @returns {{token: string}|null}
+   */
+  servePlugin(pluginId, pluginPath, capabilities = [], options = {}) {
+    if (!isValidId(pluginId)) {
+      logger.warn(`servePlugin: ungültige Plugin-ID abgelehnt: ${String(pluginId)}`);
+      return null;
     }
+    const resolved = path.resolve(pluginPath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      logger.warn(`servePlugin(${pluginId}): Pfad existiert nicht: ${resolved}`);
+      return null;
+    }
+    try {
+      FilesPolicy.assertNoLinkComponents(resolved);
+    } catch (error) {
+      logger.warn(`servePlugin(${pluginId}): Plugin-Pfad ist ein Link/Junction: ${error.message}`);
+      return null;
+    }
+
+    const normalizedCapabilities = Array.isArray(capabilities) ? capabilities : [];
+    const normalizedOrigins = Array.isArray(options.origins) ? options.origins : [];
+
+    // Ein No-op-Rescan darf keine laufenden Asset-URLs invalidieren. Nur ein
+    // tatsächlicher Pfadwechsel (Update) oder ein vorheriges Unserve rotiert
+    // den Token; Rechte-/Origin-Änderungen werden in-place übernommen.
+    const existing = this._plugins.get(pluginId);
+    if (existing && existing.root === resolved) {
+      existing.capabilities = normalizedCapabilities;
+      existing.origins = normalizedOrigins;
+      return { token: existing.token };
+    }
+
+    this.unservePlugin(pluginId);
+    const token = typeof options.token === "string" && /^[a-f0-9]{32,64}$/.test(options.token)
+      ? options.token
+      : crypto.randomBytes(24).toString("hex");
+
     this._plugins.set(pluginId, {
       root: resolved,
-      capabilities: capabilities
+      capabilities: normalizedCapabilities,
+      origins: normalizedOrigins,
+      token
     });
+    this._tokens.set(token, pluginId);
     logger.info(`Plugin registriert für HTTP: ${pluginId} → ${resolved}`);
+    return { token };
   }
 
   unservePlugin(pluginId) {
+    const entry = this._plugins.get(pluginId);
+    if (entry?.token) this._tokens.delete(entry.token);
     this._plugins.delete(pluginId);
     logger.info(`Plugin aus HTTP entfernt: ${pluginId}`);
   }
 
+  /** @returns {string[]} */
+  getRegisteredPluginIds() {
+    return Array.from(this._plugins.keys());
+  }
+
+  /**
+   * Liefert die URL eines registrierten Plugins. Nicht registrierte oder
+   * deaktivierte Plugins erhalten bewusst `null` – die frühere Implementierung
+   * baute für jede beliebige Plugin-ID eine gültige URL.
+   *
+   * @param {string} pluginId
+   * @param {string} relativePath
+   * @returns {string|null}
+   */
   getPluginUrl(pluginId, relativePath) {
-    if (!this._port) return null;
-    const normalised = relativePath.replace(/\\/g, "/").replace(/^\//, "");
-    return `http://${LOOPBACK_HOST}:${this._port}/plugins/${pluginId}/${normalised}`;
+    if (!this._port || !isValidId(pluginId)) return null;
+    const entry = this._plugins.get(pluginId);
+    if (!entry) return null;
+    if (typeof relativePath !== "string") return null;
+
+    const normalised = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (normalised.split("/").some((segment) => segment === ".." || segment === ".")) {
+      return null;
+    }
+    return `http://${LOOPBACK_HOST}:${this._port}/plugins/${entry.token}/${normalised}`;
+  }
+
+  /**
+   * Ordnet ein URL-Segment einer registrierten Plugin-ID zu. Es werden nur
+   * serverseitig vergebene Tokens akzeptiert; Plugin-IDs sind keine gültigen
+   * Pfadsegmente mehr.
+   *
+   * @param {string} segment
+   * @returns {string|null}
+   */
+  getPluginIdForToken(segment) {
+    if (typeof segment !== "string") return null;
+    return this._tokens.get(segment) || null;
   }
 
   canAccessOrigin(pluginId, origin) {
@@ -155,13 +291,19 @@ class PluginHttpServer {
     if (!plugin) {
       return { allowed: false, reason: "Plugin not registered" };
     }
-    return PluginPermissions.isOriginAllowed(plugin.capabilities, origin);
+    return PluginPermissions.isOriginAllowed(plugin.capabilities, origin, plugin.origins || []);
   }
 
   getPluginCapabilities(pluginId) {
     const plugin = this._plugins.get(pluginId);
     if (!plugin) return [];
     return plugin.capabilities || [];
+  }
+
+  getPluginOrigins(pluginId) {
+    const plugin = this._plugins.get(pluginId);
+    if (!plugin) return [];
+    return plugin.origins || [];
   }
 
   /**
@@ -184,7 +326,7 @@ class PluginHttpServer {
     const headers = {
       "Access-Control-Allow-Origin": corsOrigin,
       "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-      "Access-Control-Allow-Headers": "Origin, Accept, Content-Type",
+      "Access-Control-Allow-Headers": "Origin, Accept, Content-Type, X-WebRadio-Egress",
       "Cross-Origin-Resource-Policy": "cross-origin"
     };
 
@@ -217,10 +359,24 @@ class PluginHttpServer {
 
     const urlPath = req.url.split("?")[0];
     const match = urlPath.match(/^\/plugins\/([^/]+)\//);
-    const pluginId = match ? match[1] : null;
+    const pluginId = match ? this.getPluginIdForToken(match[1]) : null;
 
     if (!pluginId) {
       return { allowed: false, corsOrigin: null };
+    }
+
+    // Isolierte Plugin-View: Die Origin ist serverseitig einer Plugin-ID
+    // zugeordnet. Sie darf ausschließlich die Assets desselben Plugins laden –
+    // auch dann nicht, wenn sie einen fremden Token erraten würde.
+    const viewOriginPluginId = this.getPluginIdForViewOrigin(origin);
+    if (viewOriginPluginId) {
+      if (viewOriginPluginId !== pluginId) {
+        logger.warn(
+          `View-Origin ${origin} gehört zu ${viewOriginPluginId}, versucht aber Assets von ${pluginId}.`
+        );
+        return { allowed: false, corsOrigin: null };
+      }
+      return { allowed: true, corsOrigin: origin };
     }
 
     const originCheck = this.canAccessOrigin(pluginId, origin);
@@ -233,6 +389,17 @@ class PluginHttpServer {
   }
 
   _handleRequest(req, res) {
+    // 0) Host-Policy: ausschließlich die aktuelle Loopback-Origin.
+    if (!this._checkHostPolicy(req)) {
+      logger.warn(
+        `[host-rejected] ${req.method} ${req.url || "/"} → 403 ` +
+        `(Host: ${req.headers.host || "<kein>"})`
+      );
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden: Invalid Host");
+      return;
+    }
+
     // 1) Origin-Policy vor jeder Auslieferung (GET, HEAD und OPTIONS).
     const { allowed, corsOrigin } = this._checkOriginPolicy(req);
 
@@ -287,18 +454,21 @@ class PluginHttpServer {
       return;
     }
 
-    const [, pluginId, relativePath] = match;
-    const pluginEntry = this._plugins.get(pluginId);
+    const [, routeSegment, relativePath] = match;
+    // Nur ein serverseitig vergebener Token ist eine gültige Route. Die
+    // frühere ID-basierte Route erlaubte jedem Renderer, fremde Plugin-Dateien
+    // allein durch Einsetzen einer bekannten Plugin-ID zu lesen.
+    const pluginId = this.getPluginIdForToken(routeSegment);
+    const pluginEntry = pluginId ? this._plugins.get(pluginId) : null;
 
     if (!pluginEntry) {
-      // Diagnose-Kategorie: Plugin dem Server nicht bekannt.
+      // Diagnose-Kategorie: Plugin/Ressource dem Server nicht bekannt.
       logger.warn(
         `[unknown-plugin] ${req.method} ${urlPath} → 404 ` +
-        `(Plugin "${pluginId}" ist dem PluginHttpServer nicht registriert; ` +
-        `registriert sind: ${this._registeredPluginIds()})`
+        `(kein gültiger Plugin-Token; registriert sind: ${this._registeredPluginIds()})`
       );
       res.writeHead(404, { "Content-Type": "text/plain" });
-      res.end(`Plugin "${pluginId}" nicht registriert`);
+      res.end("Plugin nicht registriert");
       return;
     }
 
@@ -316,9 +486,38 @@ class PluginHttpServer {
       return;
     }
 
+    // Interne Dot-Verzeichnisse (z. B. `.runtime` mit Bridge-Tokens) sind
+    // keine öffentlichen Plugin-Assets. Sie werden nicht über den
+    // HTTP-Asset-Server ausgeliefert; eine deaktivierte oder veraltete
+    // Bridge-Konfiguration darf keinen toten Port/Token mehr erreichen.
+    const relativeToRoot = path.relative(pluginRoot, absolute);
+    if (relativeToRoot.split(path.sep).some((segment) => segment.startsWith("."))) {
+      logger.warn(`[dotfile-blocked] ${req.method} ${urlPath} → 404`);
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not Found");
+      return;
+    }
+
+    // Symlinks/Junctions dürfen den lexikalischen Dot-Check nicht umgehen.
+    // Geprüft wird der real aufgelöste Pfad relativ zum realen Plugin-Root;
+    // damit werden auch Links auf `.runtime` oder aus dem Plugin heraus
+    // erkannt, bevor die Datei ausgeliefert wird.
+    let realRoot = pluginRoot;
+    let realAbsolute = absolute;
+    try { realRoot = fs.realpathSync(pluginRoot); } catch { /* use lexical root */ }
+    try { realAbsolute = fs.realpathSync(absolute); } catch { /* missing file: later 404 */ }
+    const relativeReal = path.relative(realRoot, realAbsolute);
+    if (relativeReal.startsWith("..") || path.isAbsolute(relativeReal) ||
+        relativeReal.split(path.sep).some((segment) => segment.startsWith("."))) {
+      logger.warn(`[realpath-blocked] ${req.method} ${urlPath} → 404`);
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not Found");
+      return;
+    }
+
     let stat = null;
     try {
-      stat = fs.statSync(absolute);
+      stat = fs.statSync(realAbsolute);
     } catch {
       // Datei existiert nicht oder ist nicht lesbar → unten als 404 gemeldet.
       stat = null;
@@ -336,12 +535,34 @@ class PluginHttpServer {
       return;
     }
 
-    const ext      = path.extname(absolute).toLowerCase();
+    // A lexical prefix check is not sufficient: a symlink/junction inside the
+    // plugin directory could otherwise serve an arbitrary file outside it.
+    if (!FilesPolicy.isRealPathWithin(realRoot, realAbsolute)) {
+      logger.warn(
+        `[file-unreadable] ${req.method} ${urlPath} → 403 ` +
+        `(Realpath außerhalb des Plugin-Roots: ${absolute}; Plugin-Root: ${pluginRoot})`
+      );
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden");
+      return;
+    }
+
+    const ext      = path.extname(realAbsolute).toLowerCase();
     const mimeType = MIME_TYPES[ext] || "application/octet-stream";
 
     let content = null;
+    let fd = null;
     try {
-      content = fs.readFileSync(absolute);
+      // Nach der realpath-Prüfung wird die bereits geprüfte reale Datei
+      // geöffnet. `realAbsolute` verhindert, dass ein zwischen Prüfung und
+      // Lesen ausgetauschter Symlink nochmals aufgelöst wird.
+      // O_NOFOLLOW schließt die letzte Symlink-Race auf Plattformen, die das
+      // Flag unterstützen (Windows kennt es nicht; dort bleibt der bereits
+      // realpath-geprüfte Pfad die maßgebliche Grenze).
+      fd = fs.openSync(realAbsolute, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      const opened = fs.fstatSync(fd);
+      if (!opened.isFile()) throw new Error("Kein reguläre Datei.");
+      content = fs.readFileSync(fd);
     } catch (err) {
       // Diagnose-Kategorie: Datei kann nicht gelesen werden.
       logger.error(
@@ -351,6 +572,10 @@ class PluginHttpServer {
       res.writeHead(500, { "Content-Type": "text/plain" });
       res.end("Internal Server Error");
       return;
+    } finally {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch { /* already closed */ }
+      }
     }
 
     const responseHeaders = {

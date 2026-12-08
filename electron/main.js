@@ -1,5 +1,6 @@
 const { app } = require("electron");
 const Application = require("./core/Application");
+const PluginViewHost = require("./plugins/isolation/PluginViewHost");
 const LogManager = require("./core/diagnostics/logging/LogManager");
 const {
     DiagnosticsManager,
@@ -7,6 +8,10 @@ const {
 } = require("./core/diagnostics");
 
 const logger = LogManager.getLogger("Main");
+
+// Privilegiertes Custom-Protocol muss vor `app.whenReady()` registriert werden.
+// Jede Plugin-View erhält darueber eine eigene, nicht fälschbare Origin.
+PluginViewHost.registerScheme();
 
 // Diagnostics & Bootup-Infrastruktur initialisieren
 DiagnosticsManager.initialize();

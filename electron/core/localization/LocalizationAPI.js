@@ -34,13 +34,15 @@ function isValidKey(key) {
   return segments.every((segment) => KEY_SEGMENT.test(segment));
 }
 
+const { isValidId } = require("../packages/packageId");
+
 function normalizeScope(scope) {
   if (!scope || typeof scope !== "object") {
     throw new TypeError("LocalizationAPI benötigt einen Scope");
   }
   if (scope.type === "core") return { type: "core", id: null };
   if (scope.type === "plugin" || scope.type === "theme") {
-    if (typeof scope.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(scope.id)) {
+    if (!isValidId(scope.id)) {
       throw new TypeError(`Ungültige ${scope.type}-ID für LocalizationAPI`);
     }
     return { type: scope.type, id: scope.id };

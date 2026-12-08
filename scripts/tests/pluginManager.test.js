@@ -311,6 +311,68 @@ module.exports = {
     assert.ok(result.errors.length >= 1, "Fehler müssen geloggt sein");
 });
 
+test("Test 7b – togglePlugin meldet Startfehler und persistiert keinen falschen Erfolg", () => {
+    const PluginManager = loadPluginManager();
+    makePluginFolder("plugin-broken", "Broken", "1.0.0", mainBodyFailing);
+    setEnabled("plugin-broken", true);
+
+    PluginManager.initialize();
+    assert.strictEqual(PluginManager.getPlugin("plugin-broken").loaded, false);
+
+    const result = PluginManager.togglePlugin("plugin-broken", true);
+    assert.strictEqual(result, false, "togglePlugin muss den Startfehler melden");
+    assert.strictEqual(PluginManager.getPlugin("plugin-broken").loaded, false);
+});
+
+test("Test 7c – beschädigte plugins.json aktiviert keine Plugins (fail-safe)", () => {
+    const PluginManager = loadPluginManager();
+    makePluginFolder("plugin-corrupt", "Corrupt", "1.0.0", mainBodyA);
+    fs.writeFileSync(configPath(), "{ broken json", "utf8");
+
+    PluginManager.initialize();
+    assert.strictEqual(PluginManager.getPlugin("plugin-corrupt").loaded, false,
+        "Bei beschädigter Konfiguration darf kein Plugin automatisch starten");
+
+    // Ein explizites Enable schreibt wieder eine gültige Konfiguration.
+    assert.strictEqual(PluginManager.togglePlugin("plugin-corrupt", true), true);
+    assert.strictEqual(PluginManager.getPlugin("plugin-corrupt").loaded, true);
+    const config = JSON.parse(fs.readFileSync(configPath(), "utf8"));
+    assert.strictEqual(config.plugins["plugin-corrupt"].enabled, true);
+});
+
+test("Test 7e – globaler Fail-Safe deaktiviert auch Legacy-Plugins", () => {
+    const PluginManager = loadPluginManager();
+    makePluginFolder("plugin-legacy-failsafe", "Legacy", "1.0.0", mainBodyA);
+    setEnabled("plugin-legacy-failsafe", true);
+
+    PluginManager.setFailSafeMode(true);
+    assert.strictEqual(PluginManager.isFailSafeMode(), true);
+    PluginManager.initialize();
+
+    assert.strictEqual(PluginManager.getPlugin("plugin-legacy-failsafe").loaded, false,
+        "Im Fail-Safe darf auch ein legacy-enabled Plugin nicht starten");
+});
+
+test("Test 7d – Fingerprint erkennt Codeänderung ohne Versionsänderung", () => {
+    const PluginLoader = require("../../electron/core/plugins/PluginLoader");
+    const dir = makePluginFolder("plugin-code-change", "Code Change", "1.0.0", mainBodyA);
+
+    const first = PluginLoader.loadManifest(dir);
+    const firstFingerprint = PluginLoader.createFingerprint({ ...first, path: dir });
+
+    fs.writeFileSync(path.join(dir, "main.js"), `
+module.exports = {
+    init: () => { /* changed implementation */ },
+    destroy: () => {}
+};
+`);
+
+    const second = PluginLoader.loadManifest(dir);
+    const secondFingerprint = PluginLoader.createFingerprint({ ...second, path: dir });
+    assert.notStrictEqual(secondFingerprint, firstFingerprint,
+        "Geänderter Plugin-Code muss den Fingerprint ändern");
+});
+
 // ─────────────────────────────────────────────────────────────
 // 8. Navigation wird beim Stop entfernt
 // ─────────────────────────────────────────────────────────────
@@ -377,6 +439,51 @@ test("Test 10 – reloadPlugins liefert strukturiertes Resultat", () => {
     assert.ok("disabled" in result, "disabled muss vorhanden sein");
     assert.ok("errors" in result, "errors muss vorhanden sein");
     assert.strictEqual(typeof result.success, "boolean", "success muss boolean sein");
+});
+
+// ─────────────────────────────────────────────────────────────
+// 11. install.json beeinflusst die Runtime-Discovery nicht
+// ─────────────────────────────────────────────────────────────
+console.log("\n[11] Runtime-Discovery ignoriert install.json");
+
+test("Test 11 – Runtime-Manifest gilt, install.json bleibt Installationsmetadatum", () => {
+    const PluginManager = loadPluginManager();
+    const PluginLoader = require("../../electron/core/plugins/PluginLoader");
+
+    const dir = path.join(pluginsDir(), "install-trap");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({
+        id: "install-trap",
+        name: "Install Trap",
+        version: "1.0.0",
+        main: "main.js"
+    }));
+    fs.writeFileSync(path.join(dir, "main.js"), mainBodyA);
+
+    // Ein install.json, das auf ein anderes Manifest außerhalb des Plugins zeigt
+    fs.writeFileSync(path.join(tmpRoot, "outside.json"), JSON.stringify({
+        id: "outside",
+        name: "Outside",
+        version: "9.9.9",
+        main: "other.js"
+    }));
+    fs.writeFileSync(path.join(dir, "install.json"), JSON.stringify({
+        schemaVersion: 1,
+        package: { id: "install-trap", type: "plugin" },
+        manifest: "../../outside.json"
+    }));
+
+    setEnabled("install-trap", true);
+
+    const discovered = PluginLoader.discoverPlugins().find((p) => p.id === "install-trap");
+    assert.ok(discovered, "Plugin muss über plugin.json gefunden werden");
+    assert.strictEqual(discovered.version, "1.0.0", "Runtime-Manifest muss gelten");
+    assert.strictEqual(discovered.main, "main.js");
+    assert.strictEqual(discovered.path, dir);
+
+    const result = PluginManager.reloadPlugins();
+    assert.ok(result.added.includes("install-trap"));
+    assert.strictEqual(PluginManager.getPlugin("install-trap").loaded, true);
 });
 
 // ─────────────────────────────────────────────────────────────

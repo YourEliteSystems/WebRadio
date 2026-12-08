@@ -520,8 +520,11 @@ test("Plugin: Sprachwechsel übersetzt Plugin-Texte mit", () => {
 // ─────────────────────────────────────────────
 
 (async () => {
-    await testAsync("Async: keine offenen Zusagen", async () => {
-        assert.ok(true);
+    await testAsync("Async: Übersetzungswechsel bleibt konsistent", async () => {
+        const manager = createManager();
+        assert.strictEqual(manager.t("settings.title"), "Einstellungen");
+        assert.strictEqual(manager.setLocale("en-US"), true);
+        assert.strictEqual(manager.t("settings.title"), "Settings");
     });
 
     console.log(`\nErgebnis: ${passed} bestanden, ${failed} fehlgeschlagen`);

@@ -7,6 +7,7 @@ const LogManager = require("../diagnostics/logging/LogManager");
 const { LocalizationCatalogStore } = require("./LocalizationCatalogStore");
 const { LocalizationManager } = require("./LocalizationManager");
 const { createLocalizationAPI } = require("./LocalizationAPI");
+const { isValidId } = require("../packages/PackageModel");
 const {
     SUPPORTED_LOCALES,
     SYSTEM_PREFERENCE,
@@ -146,7 +147,7 @@ class LocalizationService {
      * @param {string} pluginId
      */
     createPluginAPI(pluginId) {
-        if (typeof pluginId !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(pluginId)) {
+        if (!isValidId(pluginId)) {
             throw new TypeError("Ungültige Plugin-ID für die Localization API");
         }
         const manager = this._manager || this.initialize();
@@ -170,7 +171,7 @@ class LocalizationService {
      * @param {string} themeId
      */
     createThemeAPI(themeId) {
-        if (typeof themeId !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(themeId)) {
+        if (!isValidId(themeId)) {
             throw new TypeError("Ungültige Theme-ID für die Localization API");
         }
         const manager = this._manager || this.initialize();

@@ -1,12 +1,18 @@
-export function toThemeFileUrl(cssPath) {
+export function toThemeFileUrl(cssPath, cacheBuster = null) {
   if (!cssPath) return '';
-  return cssPath.startsWith('file://')
-    ? cssPath
-    : 'file:///' + cssPath.replace(/\\/g, '/');
+  const cleanPath = String(cssPath).split('?')[0];
+  const baseUrl = cleanPath.startsWith('file://')
+    ? cleanPath
+    : 'file:///' + cleanPath.replace(/\\/g, '/');
+
+  if (cacheBuster) {
+    return `${baseUrl}?t=${encodeURIComponent(String(cacheBuster))}`;
+  }
+  return baseUrl;
 }
 
-export function applyThemeCss(cssPath) {
-  const fileUrl = toThemeFileUrl(cssPath);
+export function applyThemeCss(cssPath, options = {}) {
+  const fileUrl = toThemeFileUrl(cssPath, options?.cacheBuster || null);
   if (!fileUrl) return '';
 
   let link = document.getElementById('theme-style');
@@ -35,7 +41,7 @@ export function listenToThemeChanges(callback) {
   if (window.themeAPI?.onThemeChanged) {
     window.themeAPI.onThemeChanged((data) => {
       if (data?.css) {
-        applyThemeCss(data.css);
+        applyThemeCss(data.css, { cacheBuster: data.cacheBuster || Date.now() });
       } else if (data?.themeId) {
         loadAndApplySavedTheme();
       }

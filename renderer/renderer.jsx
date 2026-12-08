@@ -4,7 +4,7 @@ import App from './App.jsx';
 
 import { initPlayer } from './services/playerService';
 import { loadAndApplySavedTheme, listenToThemeChanges } from './services/themeService';
-import { loadRendererPlugins } from './plugins/RendererPluginManager';
+import { syncWithMain } from './ui/navigationRegistry';
 import { LocalizationProvider } from './localization/index.js';
 
 // Initialize audio context and player
@@ -32,8 +32,10 @@ async function bootstrap() {
       </LocalizationProvider>
     );
 
-    // 5. Renderer-Plugins laden (nach React-Mount, damit uiRegistry bereit ist)
-    await loadRendererPlugins();
+    // 5. Navigation aus dem Main-Prozess synchronisieren. Plugin-Code wird
+    //    hier bewusst nicht geladen: Jedes Plugin läuft in seiner eigenen
+    //    isolierten WebContentsView.
+    await syncWithMain();
 
   } catch (err) {
     console.error("Fehler beim Initialisieren der App:", err);

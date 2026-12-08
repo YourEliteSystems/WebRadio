@@ -54,8 +54,12 @@ const CAPABILITIES = Object.freeze({
       allowedOrigins: [
         "https://www.youtube.com",
         "https://www.youtube-nocookie.com",
+        "https://m.youtube.com",
+        "https://youtu.be",
         "https://s.ytimg.com",
-        "https://i.ytimg.com"
+        "https://i.ytimg.com",
+        "https://www.gstatic.com",
+        "https://www.google.com"
       ]
     }
   },
@@ -70,9 +74,32 @@ const CAPABILITIES = Object.freeze({
       allowedOrigins: [
         "https://www.youtube.com",
         "https://www.youtube-nocookie.com",
+        "https://m.youtube.com",
+        "https://youtu.be",
         "https://s.ytimg.com",
-        "https://i.ytimg.com"
+        "https://i.ytimg.com",
+        "https://www.gstatic.com",
+        "https://www.google.com"
       ]
+    }
+  },
+  "youtube-media": {
+    id: "youtube-media",
+    description: "Plugin darf YouTube-Medien ausschließlich über den Videoplayback-Endpunkt der dynamischen googlevideo-CDN laden",
+    requiresPermission: null,
+    requiresCapability: "youtube-iframe",
+    security: {
+      localhostOnly: false,
+      requiresExplicitOrigins: true,
+      // Keine allgemeine googlevideo-Freigabe: Die Regel gilt nur für den
+      // exakten Videoplayback-Pfad, nur für XHR mit GET/HEAD/POST und nur,
+      // wenn die Anfrage aus dem exakten YouTube-Embed-Frame stammt.
+      resourceType: "xhr",
+      methods: ["GET", "HEAD", "POST"],
+      mediaHostSuffix: ".googlevideo.com",
+      mediaPathPrefix: "/videoplayback",
+      requiredFrameOrigin: "https://www.youtube.com",
+      requiredFramePathPrefix: "/embed/"
     }
   },
   "player": {
@@ -102,6 +129,41 @@ const CAPABILITIES = Object.freeze({
     requiresPermission: null,
     requiresCapability: "web-session",
     security: { accessLevel: "isolated-web-session-media", actions: ["play", "pause", "stop", "seek", "setVolume"] }
+  },
+  "image-origin": {
+    id: "image-origin",
+    description: "Plugin darf Bilder aus genau deklarierten HTTPS-Origins in einer Web-Session laden",
+    requiresPermission: null,
+    requiresCapability: "web-session",
+    security: { requiresExplicitOrigins: true, resourceType: "image" }
+  },
+  "media-origin": {
+    id: "media-origin",
+    description: "Plugin darf Audio/Video aus genau deklarierten HTTPS-Origins in einer Web-Session laden",
+    requiresPermission: null,
+    requiresCapability: "web-session",
+    security: { requiresExplicitOrigins: true, resourceType: "media" }
+  },
+  "iframe-origin": {
+    id: "iframe-origin",
+    description: "Plugin darf Frames aus genau deklarierten HTTPS-Origins in einer Web-Session laden",
+    requiresPermission: null,
+    requiresCapability: "web-session",
+    security: { requiresExplicitOrigins: true, resourceType: "subFrame" }
+  },
+  "websocket-origin": {
+    id: "websocket-origin",
+    description: "Plugin darf WSS-Verbindungen zu genau deklarierten Origins aus einer Web-Session öffnen",
+    requiresPermission: null,
+    requiresCapability: "web-session",
+    security: { requiresExplicitOrigins: true, resourceType: "webSocket" }
+  },
+  "oauth-origin": {
+    id: "oauth-origin",
+    description: "Plugin darf deklarierte OAuth-/Consent-Origins in einer isolierten Web-Session verwenden",
+    requiresPermission: null,
+    requiresCapability: "web-session",
+    security: { requiresExplicitOrigins: true, resourceType: "oauth" }
   },
   "encrypted-media": {
     id: "encrypted-media",
@@ -194,7 +256,7 @@ function canGrant(capabilityId, grantedPermissions = []) {
   return { granted: true };
 }
 
-function isOriginAllowedForCapability(capabilityId, origin) {
+function isOriginAllowedForCapability(capabilityId, origin, declaredOrigins = []) {
   if (!isKnown(capabilityId)) {
     return { allowed: false, reason: "Unknown capability" };
   }
@@ -205,14 +267,16 @@ function isOriginAllowedForCapability(capabilityId, origin) {
     }
     return { allowed: true };
   }
-  const allowedOrigins = def.security?.allowedOrigins || [];
+  // Statische Capability-Origins (z. B. YouTube) plus die vom Plugin exakt
+  // deklarierten Origins. Wildcards sind in PluginOrigins ausgeschlossen.
+  const allowedOrigins = [
+    ...(def.security?.allowedOrigins || []),
+    ...(Array.isArray(declaredOrigins) ? declaredOrigins : [])
+  ];
   const normalizedOrigin = origin.replace(/\/+$/, "").toLowerCase();
   for (const allowed of allowedOrigins) {
     const normalizedAllowed = allowed.replace(/\/+$/, "").toLowerCase();
     if (normalizedOrigin === normalizedAllowed) {
-      return { allowed: true };
-    }
-    if (normalizedOrigin.endsWith("." + normalizedAllowed)) {
       return { allowed: true };
     }
   }
@@ -226,7 +290,11 @@ function getAllCapabilityIds() {
 
 function isProtected(capabilityId) {
   if (!isKnown(capabilityId)) return false;
-  const protectedIds = ["http-origin", "player", "media-controls", "web-session", "web-session-media"];
+  const protectedIds = [
+    "http-origin", "youtube-media", "player",
+    "media-controls", "web-session", "web-session-media", "image-origin",
+    "media-origin", "iframe-origin", "websocket-origin", "oauth-origin"
+  ];
   return protectedIds.includes(capabilityId);
 }
 

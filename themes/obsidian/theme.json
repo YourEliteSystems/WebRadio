@@ -1,0 +1,14 @@
+{
+  "id": "obsidian",
+  "name": "Obsidian",
+  "version": "1.0.0",
+  "author": "WebRadio",
+  "description": "Dunkles Graphit mit Cyan-Akzenten für einen hochwertigen modernen Look.",
+  "css": "style.css",
+  "keywords": [
+    "dark",
+    "graphite",
+    "cyan",
+    "modern"
+  ]
+}

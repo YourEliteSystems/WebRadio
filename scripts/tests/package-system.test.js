@@ -185,6 +185,16 @@ test("Ungültige ID wird abgelehnt", () => {
   assert.strictEqual(model.isValidId(" ok "), true);
 });
 
+test("Runtime-Enabled-Ableitung erhält den Paketstatus bei Updates", () => {
+    const { resolveRuntimeEnabledAfterPackageAction } = require("../../electron/core/packages/PackageModel");
+    assert.strictEqual(resolveRuntimeEnabledAfterPackageAction({ enabled: true }, "updated"), true);
+    assert.strictEqual(resolveRuntimeEnabledAfterPackageAction({ enabled: false }, "updated"), false);
+    assert.strictEqual(resolveRuntimeEnabledAfterPackageAction({ enabled: false }, "installed"), false);
+    assert.strictEqual(resolveRuntimeEnabledAfterPackageAction({ enabled: false }, "enabled"), true);
+    assert.strictEqual(resolveRuntimeEnabledAfterPackageAction({ enabled: true }, "disabled"), false);
+    assert.strictEqual(resolveRuntimeEnabledAfterPackageAction({ enabled: true }, "removed"), false);
+});
+
 test("Ungültige Version wird abgelehnt", () => {
   const model = loadPackageModel();
   assert.strictEqual(model.normalizeVersion("1.0.0"), "1.0.0");
@@ -254,6 +264,35 @@ test("Path-Traversal wird erkannt", () => {
   assert.strictEqual(validator.containsPathTraversal("safe.css"), false);
 });
 
+test("install.json darf kein Manifest außerhalb des Paketordners referenzieren", () => {
+  const model = loadPackageModel();
+  const dir = path.join(tmpRoot, "packages", "local", "plugin", "trav-install");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "plugin.json"),
+    JSON.stringify({ id: "trav-install", name: "Trav Install", version: "1.0.0", main: "main.js" })
+  );
+  fs.writeFileSync(
+    path.join(tmpRoot, "outside.json"),
+    JSON.stringify({ id: "outside", name: "Outside", version: "1.0.0", main: "main.js" })
+  );
+
+  const installManifest = {
+    schemaVersion: 1,
+    package: { id: "trav-install", type: "plugin" },
+    manifest: "../../outside.json"
+  };
+  fs.writeFileSync(path.join(dir, "install.json"), JSON.stringify(installManifest));
+
+  const validation = model.validateInstallManifest(installManifest);
+  assert.strictEqual(validation.valid, false);
+  assert.ok(validation.errors.some((e) => e.includes("safe relative path")));
+
+  // Das präparierte install.json darf weder Manifest noch Paket liefern
+  assert.strictEqual(model.readManifestWithInstall(dir), null);
+  assert.strictEqual(model.createPackageFromDirectory(dir, "plugin"), null);
+});
+
 test("Ungültige Capabilities werden abgelehnt", () => {
   const validator = loadPackageValidator();
   const data = {
@@ -278,19 +317,25 @@ test("Ungültige Capabilities werden abgelehnt", () => {
 console.log("\n[3] PackageRegistry");
 
 test("Registry kann Einträge speichern und lesen", () => {
-  const { PackageRegistry } = loadPackageRegistry();
-  const registry = new PackageRegistry();
-  registry.packageDataPath = path.join(tmpRoot, "package-data");
-  registry.registryFile = path.join(registry.packageDataPath, "registry.json");
+  const pkgRegistryMod = loadPackageRegistry();
+  assert.strictEqual(pkgRegistryMod.FilesPolicy, undefined, "FilesPolicy darf nicht mehr über PackageRegistry exportiert werden");
 
-  fs.mkdirSync(registry.packageDataPath, { recursive: true });
-  registry.ensureInitialized();
+  const { PackageRegistry } = pkgRegistryMod;
+  const customRoot = path.join(tmpRoot, "custom-registry-root");
+  const registry = new PackageRegistry({ userData: customRoot });
 
-  registry.addOrUpdate("pkg-a", PACKAGE_TYPES.plugin, "1.0.0", {
+  assert.strictEqual(registry.packageDataPath(), path.join(customRoot, "package-data"));
+  assert.strictEqual(registry.registryFile(), path.join(customRoot, "package-data", "registry.json"));
+
+  // Auto-init bei direktem Zugriff ohne explizites ensureInitialized()
+  assert.deepStrictEqual(registry.list(), []);
+
+  const created = registry.addOrUpdate("pkg-a", PACKAGE_TYPES.plugin, "1.0.0", {
     path: "plugins/pkg-a",
     source: "local",
     enabled: true
   });
+  assert.ok(Number.isFinite(created.installedAt));
 
   const entry = registry.get("pkg-a");
   assert.ok(entry);
@@ -305,16 +350,91 @@ test("Registry kann Einträge speichern und lesen", () => {
   assert.strictEqual(registry.get("pkg-a"), null);
 });
 
-test("User-Pakete haben Vorrang vor App-Paketen (Konzepttest)", () => {
-  const { FilesPolicy } = loadPackageRegistry();
+test("Beschädigte Registry wird gesichert und fail-safe neu initialisiert", () => {
+    const { PackageRegistry } = loadPackageRegistry();
+    const customRoot = path.join(tmpRoot, "corrupt-registry");
+    const dataDir = path.join(customRoot, "package-data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "registry.json"), "{ definitely not json", "utf8");
+
+    const registry = new PackageRegistry({ userData: customRoot });
+    registry.ensureInitialized();
+
+    assert.strictEqual(registry.isCorrupt(), true, "Korruptionszustand muss für fail-safe sichtbar sein");
+    assert.deepStrictEqual(registry.list(), [], "Registry muss leer statt teilweise korrupt sein");
+    const backups = fs.readdirSync(dataDir).filter((name) => name.includes("registry.json.corrupt-"));
+    assert.strictEqual(backups.length, 1, "Beschädigte Registry muss für die Diagnose gesichert werden");
+});
+
+test("Registry-Write-Fehler beim Entfernen stellt den In-Memory-Eintrag wieder her", () => {
+    const { PackageRegistry } = loadPackageRegistry();
+    const customRoot = path.join(tmpRoot, "registry-remove-rollback");
+    const registry = new PackageRegistry({ userData: customRoot });
+    registry.ensureInitialized();
+    registry.addOrUpdate("rollback-entry", "plugin", "1.0.0", { enabled: true });
+
+    const originalWriteData = registry._writeData;
+    registry._writeData = () => { throw new Error("simulated write failure"); };
+    assert.throws(() => registry.remove("rollback-entry"), /simulated write failure/);
+    registry._writeData = originalWriteData;
+
+    assert.strictEqual(registry.has("rollback-entry"), true,
+      "In-Memory-Registry darf nach fehlgeschlagenem Write nicht divergieren");
+});
+
+test("User-Pakete haben Vorrang vor App-Paketen und Prefix-Kollisionen werden verhindert", () => {
+  const FilesPolicy = require("../../electron/core/packages/FilesPolicy");
   const appBase = path.join(tmpRoot, "app");
+  const appSibling = path.join(tmpRoot, "app-other");
   const userBase = path.join(tmpRoot, "package-data");
 
   const appPath = path.join(appBase, "plugins", "pkg-a");
+  const siblingPath = path.join(appSibling, "plugins", "pkg-a");
   const userPath = path.join(userBase, "plugins", "pkg-a");
 
   assert.strictEqual(FilesPolicy.isAppPackagePath(appPath), true);
+  assert.strictEqual(FilesPolicy.isAppPackagePath(siblingPath), false);
   assert.strictEqual(FilesPolicy.isAppPackagePath(userPath), false);
+});
+
+test("FilesPolicy.isSafeRelativePath und isSafePackageInstallDir prüfen Grenzen korrekt", () => {
+  const FilesPolicy = require("../../electron/core/packages/FilesPolicy");
+  assert.strictEqual(FilesPolicy.isSafeRelativePath("../etc/passwd"), false);
+  assert.strictEqual(FilesPolicy.isSafeRelativePath("safe.css"), true);
+  assert.strictEqual(FilesPolicy.isSafeRelativePath("theme..v2.css"), true);
+  assert.strictEqual(FilesPolicy.isSafeRelativePath(""), false);
+  assert.strictEqual(FilesPolicy.isSafeRelativePath("dir/../../bad"), false);
+  assert.strictEqual(FilesPolicy.isSafeRelativePath("bad\0file.js"), false);
+  assert.strictEqual(FilesPolicy.isSafeRelativePath("C:\\Windows\\System32"), false);
+
+  const base = path.join(tmpRoot, "install-base");
+  assert.strictEqual(FilesPolicy.isSafePackageInstallDir(path.join(base, "plugins"), base), false);
+  assert.strictEqual(FilesPolicy.isSafePackageInstallDir(path.join(base, "plugins", "pkg-a"), base), true);
+  assert.strictEqual(FilesPolicy.isSafePackageInstallDir(path.join(base, "other", "pkg-a"), base), false);
+});
+
+test("FilesPolicy.resolveSafePath validiert sicher", () => {
+  const FilesPolicy = require("../../electron/core/packages/FilesPolicy");
+  const base = path.join(tmpRoot, "safe-base");
+  fs.mkdirSync(base, { recursive: true });
+
+  assert.strictEqual(FilesPolicy.resolveSafePath(base, "file.css"), path.join(base, "file.css"));
+  assert.strictEqual(FilesPolicy.resolveSafePath(base, "../danger"), null);
+  assert.strictEqual(FilesPolicy.resolveSafePath(base, ""), null);
+});
+
+test("setInstallBaseDir lehnt ungültige Pfade ab", () => {
+  const installer = loadPackageInstaller().PackageInstaller;
+  const { PackageRegistry } = loadPackageRegistry();
+  const installerInstance = new installer({
+    registry: new PackageRegistry(),
+    validator: loadPackageValidator()
+  });
+
+  assert.throws(() => installerInstance.setInstallBaseDir(""), /cannot be empty/);
+  assert.throws(() => installerInstance.setInstallBaseDir("   "), /cannot be empty/);
+  assert.throws(() => installerInstance.setInstallBaseDir("foo/../bar"), /traversal/);
+  assert.throws(() => installerInstance.setInstallBaseDir(path.join(tmpRoot, "app", "plugins")), /inside application directory/);
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -341,8 +461,21 @@ test("LocalSource erkennt lokale Kandidaten", async () => {
 });
 
 test("LocalSource ignoriert nicht erlaubte Pfade", async () => {
-  // Skipped - LocalSource behavior is not directly related to package architecture changes
-  // The important security checks are in PackageInstaller which have been updated
+  const { LocalSource } = require("../../electron/core/packages/LocalSource");
+  const allowedBase = path.join(tmpRoot, "allowed-packages");
+  fs.mkdirSync(allowedBase, { recursive: true });
+  const source = new LocalSource({ allowedBaseDirs: [allowedBase] });
+
+  const outsideDir = makePluginFolder("outside-plugin", "Outside Plugin", "1.0.0");
+  const candidates = await source.resolvePackageCandidates(
+    {
+      paths: [outsideDir],
+      type: PACKAGE_TYPES.plugin
+    },
+    {}
+  );
+
+  assert.strictEqual(candidates.length, 0);
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -419,9 +552,82 @@ test("Entfernen löscht Registry-Eintrag", () => {
   installerInstance.install(pkgDir, PACKAGE_TYPES.theme, { enabled: true });
   assert.strictEqual(installerInstance.getRegistry().has("remove-test-theme"), true);
 
+  const installedPath = path.join(
+    installerInstance.getInstallBaseDir(),
+    "themes",
+    "remove-test-theme"
+  );
+  assert.ok(fs.existsSync(installedPath), "Installierte Theme-Dateien müssen existieren");
+
   const removed = installerInstance.remove("remove-test-theme");
   assert.ok(removed);
   assert.strictEqual(installerInstance.getRegistry().has("remove-test-theme"), false);
+  assert.strictEqual(
+    fs.existsSync(installedPath),
+    false,
+    "Standard-Deinstallation muss die Dateien entfernen"
+  );
+});
+
+test("Registry-Fehler nach Datei-Move stellt die Plugin-Dateien wieder her", () => {
+  const installer = loadPackageInstaller().PackageInstaller;
+  const { PackageRegistry } = loadPackageRegistry();
+  const installerInstance = new installer({
+    registry: new PackageRegistry(),
+    validator: loadPackageValidator()
+  });
+
+  const pkgDir = makePluginFolder("remove-rollback-plugin", "Remove Rollback", "1.0.0");
+  installerInstance.install(pkgDir, PACKAGE_TYPES.plugin, { enabled: true });
+  const installedPath = path.join(installerInstance.getInstallBaseDir(), "plugins", "remove-rollback-plugin");
+  assert.ok(fs.existsSync(path.join(installedPath, "manifest.json")));
+
+  const registry = installerInstance.getRegistry();
+  const originalRemove = registry.remove;
+  registry.remove = () => { throw new Error("simulated registry failure"); };
+
+  assert.throws(
+    () => installerInstance.remove("remove-rollback-plugin"),
+    /simulated registry failure/
+  );
+  registry.remove = originalRemove;
+
+  assert.strictEqual(registry.has("remove-rollback-plugin"), true,
+    "Registry-Eintrag muss nach Rollback erhalten bleiben");
+  assert.ok(fs.existsSync(path.join(installedPath, "manifest.json")),
+    "Plugin-Dateien müssen nach Registry-Fehler wieder am Installationsort liegen");
+});
+
+test("Fehlgeschlagenes Datei-Entfernen lässt Registry-Eintrag intakt", () => {
+  const installer = loadPackageInstaller().PackageInstaller;
+  const { PackageRegistry } = loadPackageRegistry();
+  const installerInstance = new installer({
+    registry: new PackageRegistry(),
+    validator: loadPackageValidator()
+  });
+
+  const base = path.join(tmpRoot, "install-base");
+  installerInstance.setInstallBaseDir(base);
+
+  const outside = path.join(tmpRoot, "outside-pkg");
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, "file.txt"), "x");
+
+  installerInstance.getRegistry().addOrUpdate("orphan-pkg", "plugin", "1.0.0", {
+    path: path.relative(base, outside),
+    baseDir: base,
+    enabled: true
+  });
+
+  assert.throws(
+    () => installerInstance.remove("orphan-pkg"),
+    (err) => err && err.message.includes("could not be removed")
+  );
+  assert.strictEqual(
+    installerInstance.getRegistry().has("orphan-pkg"),
+    true,
+    "Registry-Eintrag darf bei fehlgeschlagenem Datei-Löschen nicht verschwinden"
+  );
 });
 
 test("App-Paket-Pfad wird blockiert", () => {
@@ -493,6 +699,234 @@ test("Package-Events werden über EventBus emittiert", () => {
   assert.ok(PACKAGE_EVENTS.enabled);
   assert.ok(PACKAGE_EVENTS.disabled);
   assert.ok(PACKAGE_EVENTS.removed);
+});
+
+// ─────────────────────────────────────────────────────────────
+// 8. P0 Härtung: Custom InstallBaseDir, Rollback, Idempotenz & Runtime
+// ─────────────────────────────────────────────────────────────
+console.log("\n[8] P0 Härtung & Lifecycle");
+
+test("setInstallBaseDir steuert Installations- und Löschpfad konsistent", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+
+  const customBase = path.join(tmpRoot, "custom-install-base");
+  pm.setInstallBaseDir(customBase);
+  assert.strictEqual(pm.getInstallBaseDir(), customBase);
+
+  const pkgDir = makePluginFolder("custom-base-plugin", "Custom Base Plugin", "1.0.0");
+  const installed = pm.installFromDirectory(pkgDir, PACKAGE_TYPES.plugin, { enabled: true });
+  assert.strictEqual(installed.success, true);
+
+  const expectedDir = path.join(customBase, "plugins", "custom-base-plugin");
+  assert.ok(fs.existsSync(expectedDir), "Paket muss im benutzerdefinierten installBaseDir liegen");
+  assert.strictEqual(fs.existsSync(path.join(tmpRoot, "plugins", "custom-base-plugin")), false);
+
+  pm.remove("custom-base-plugin", { deleteFiles: true });
+  assert.strictEqual(fs.existsSync(expectedDir), false, "Dateien müssen aus custom installBaseDir entfernt werden");
+  pm.shutdown();
+});
+
+test("Fehlgeschlagenes Update stellt Backup sauber wieder her und hinterlässt keine .backup-Ordner", () => {
+  const { PackageInstaller } = loadPackageInstaller();
+  const { PackageRegistry } = loadPackageRegistry();
+  const installerInstance = new PackageInstaller({
+    registry: new PackageRegistry(),
+    validator: loadPackageValidator()
+  });
+
+  const pkgV1 = makePluginFolder("rollback-plugin", "Rollback Plugin", "1.0.0", {
+    mainBody: "module.exports = { version: 1 };"
+  });
+  installerInstance.install(pkgV1, PACKAGE_TYPES.plugin, { enabled: true });
+
+  const installedDir = path.join(tmpRoot, "plugins", "rollback-plugin");
+  assert.ok(fs.readFileSync(path.join(installedDir, "main.js"), "utf8").includes("version: 1"));
+
+  // Update-Kandidat mit manipuliertem Registry-Fehler simulieren
+  const pkgV2Dir = path.join(tmpRoot, "packages", "local", "plugin", "rollback-plugin-v2");
+  fs.mkdirSync(pkgV2Dir, { recursive: true });
+  fs.writeFileSync(path.join(pkgV2Dir, "manifest.json"), JSON.stringify({
+    id: "rollback-plugin",
+    name: "Rollback Plugin",
+    version: "2.0.0",
+    main: "main.js",
+    permissions: [],
+    capabilities: []
+  }));
+  fs.writeFileSync(path.join(pkgV2Dir, "main.js"), "module.exports = { version: 2 };");
+
+  // Erzwinge Registry-Schreibfehler nach dem Verschieben
+  const origAddOrUpdate = installerInstance.registry.addOrUpdate.bind(installerInstance.registry);
+  installerInstance.registry.addOrUpdate = () => {
+    throw new Error("Simulated registry failure");
+  };
+
+  assert.throws(
+    () => installerInstance.update("rollback-plugin", pkgV2Dir, PACKAGE_TYPES.plugin),
+    /Simulated registry failure/
+  );
+
+  // Vorherige v1-Dateien müssen wiederhergestellt sein
+  assert.ok(fs.existsSync(installedDir), "Vorheriges Paketverzeichnis muss wiederhergestellt sein");
+  assert.ok(fs.readFileSync(path.join(installedDir, "main.js"), "utf8").includes("version: 1"));
+  assert.strictEqual(installerInstance.registry.get("rollback-plugin").version, "1.0.0");
+
+  // Erfolgreiches Update danach hinterlässt keine .backup-Ordner in plugins/
+  installerInstance.registry.addOrUpdate = origAddOrUpdate;
+  const updated = installerInstance.update("rollback-plugin", pkgV2Dir, PACKAGE_TYPES.plugin);
+  assert.strictEqual(updated.package.version, "2.0.0");
+  assert.strictEqual(fs.existsSync(installedDir + ".backup"), false);
+});
+
+test("enable/disable sind idempotent und update bewahrt installedAt", () => {
+  const { PackageInstaller } = loadPackageInstaller();
+  const { PackageRegistry } = loadPackageRegistry();
+  const eventBus = require("../../electron/core/eventBus");
+
+  const installerInstance = new PackageInstaller({
+    registry: new PackageRegistry(),
+    validator: loadPackageValidator()
+  });
+
+  let enabledCount = 0;
+  let disabledCount = 0;
+  const onEnabled = () => { enabledCount++; };
+  const onDisabled = () => { disabledCount++; };
+  eventBus.on("package:enabled", onEnabled);
+  eventBus.on("package:disabled", onDisabled);
+
+  try {
+    const pkgDir = makePluginFolder("idem-plugin", "Idem Plugin", "1.0.0");
+    const installed = installerInstance.install(pkgDir, PACKAGE_TYPES.plugin, { enabled: false });
+    const originalInstalledAt = installed.package.installedAt;
+
+    installerInstance.enable("idem-plugin");
+    installerInstance.enable("idem-plugin");
+    assert.strictEqual(enabledCount, 1);
+
+    installerInstance.disable("idem-plugin");
+    installerInstance.disable("idem-plugin");
+    assert.strictEqual(disabledCount, 1);
+
+    const v2Dir = makePluginFolder("idem-plugin", "Idem Plugin", "1.1.0");
+    const updated = installerInstance.update("idem-plugin", v2Dir, PACKAGE_TYPES.plugin);
+    assert.strictEqual(updated.package.installedAt, originalInstalledAt);
+  } finally {
+    eventBus.off("package:enabled", onEnabled);
+    eventBus.off("package:disabled", onDisabled);
+  }
+});
+
+test("FilesPolicy.safeCopyDirectory lehnt Symlinks ab", () => {
+  const FilesPolicy = require("../../electron/core/packages/FilesPolicy");
+  const srcDir = path.join(tmpRoot, "symlink-src");
+  const dstDir = path.join(tmpRoot, "symlink-dst");
+  const outsideFile = path.join(tmpRoot, "secret.txt");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(outsideFile, "secret");
+
+  let symlinkCreated = false;
+  try {
+    fs.symlinkSync(outsideFile, path.join(srcDir, "leak.txt"));
+    symlinkCreated = true;
+  } catch {
+    // Windows without Developer Mode may disallow file symlinks; test directory junction fallback
+    try {
+      const outsideDir = path.join(tmpRoot, "outside-dir");
+      fs.mkdirSync(outsideDir, { recursive: true });
+      fs.symlinkSync(outsideDir, path.join(srcDir, "leak-dir"), "junction");
+      symlinkCreated = true;
+    } catch {
+      symlinkCreated = false;
+    }
+  }
+
+  if (symlinkCreated) {
+    assert.throws(
+      () => FilesPolicy.safeCopyDirectory(srcDir, dstDir),
+      /Symbolic links are not allowed/
+    );
+  }
+});
+
+test("PluginRuntime verhindert Doppelinitialisierung, blockiert unsichere Pfade und räumt nach Löschung auf", () => {
+  const PluginRuntime = require("../../electron/core/plugins/PluginRuntime");
+  const UIManager = require("../../electron/core/ui/UIManager");
+
+  const pluginDir = path.join(tmpRoot, "plugins", "runtime-hardening");
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, "package.json"), "{}");
+  fs.writeFileSync(path.join(pluginDir, "main.js"), `
+    let initCount = 0;
+    module.exports = {
+      init(ctx) {
+        initCount++;
+        ctx.ui.register({ id: "rh-page", type: "page", title: "RH", renderer: "html", render: () => {} });
+      },
+      destroy() {},
+      getInitCount: () => initCount
+    };
+  `);
+
+  const plugin = {
+    id: "runtime-hardening",
+    name: "Runtime Hardening",
+    version: "1.0.0",
+    main: "main.js",
+    // Beta.2 erzwingt die UI-Permission an der Zugriffsstelle.
+    permissions: ["ui"],
+    path: pluginDir
+  };
+
+  assert.strictEqual(PluginRuntime.start(plugin), true);
+  assert.strictEqual(PluginRuntime.start(plugin), true);
+  assert.strictEqual(plugin.instance.getInitCount(), 1, "Doppelstart darf init() nicht erneut aufrufen");
+  assert.ok(UIManager.get("rh-page"));
+  assert.strictEqual(UIManager.get("rh-page").pluginId, "runtime-hardening");
+
+  // Verzeichnis löschen bevor stop() gerufen wird
+  fs.rmSync(pluginDir, { recursive: true, force: true });
+  assert.strictEqual(PluginRuntime.stop(plugin), true, "stop() muss auch nach Löschen des Plugin-Ordners aufräumen");
+  assert.strictEqual(plugin.loaded, false);
+  assert.strictEqual(UIManager.get("rh-page"), undefined, "UI-Eintrag muss beim Stop bereinigt werden");
+
+  // Traversal in main.js ablehnen
+  const traversalPlugin = {
+    id: "bad-main",
+    name: "Bad Main",
+    version: "1.0.0",
+    main: "../outside.js",
+    path: path.join(tmpRoot, "plugins", "bad-main")
+  };
+  assert.strictEqual(PluginRuntime.start(traversalPlugin), false);
+});
+
+test("PluginRuntime ruft destroy() bei fehlgeschlagener init() auf und hinterlässt keinen Ladezustand", () => {
+  const PluginRuntime = require("../../electron/core/plugins/PluginRuntime");
+  const pluginDir = path.join(tmpRoot, "plugins", "init-fail");
+  const marker = path.join(tmpRoot, "destroy-called.txt");
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, "main.js"), `
+    const fs = require("fs");
+    module.exports = {
+      init() { throw new Error("init boom"); },
+      destroy() { fs.writeFileSync(${JSON.stringify(marker)}, "destroyed"); }
+    };
+  `);
+
+  const plugin = {
+    id: "init-fail",
+    name: "Init Fail",
+    version: "1.0.0",
+    main: "main.js",
+    path: pluginDir
+  };
+
+  assert.strictEqual(PluginRuntime.start(plugin), false);
+  assert.strictEqual(plugin.loaded, false, "Fehlgeschlagener Start darf nicht als geladen gelten");
+  assert.strictEqual(plugin.instance, null);
+  assert.strictEqual(fs.readFileSync(marker, "utf8"), "destroyed", "destroy() muss als Rollback laufen");
 });
 
 // ─────────────────────────────────────────────────────────────

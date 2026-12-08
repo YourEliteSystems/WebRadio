@@ -205,11 +205,11 @@ context.storage.write({ key: "value" });
 ## Settings
 
 ```javascript
-// Globale Einstellung lesen
+// Freigegebene globale Einstellung lesen
 const theme = context.settings.get("theme");
 
-// Globale Einstellung setzen
-context.settings.set("theme", "dark");
+// Eigene Einstellung setzen (globaler Namespace ist schreibgeschützt)
+context.settings.set("plugin.my-plugin.theme", "dark");
 ```
 
 ---
@@ -232,10 +232,10 @@ Integrationen kommunizieren ausschließlich über die PluginAPI:
 - ✅ EventBus
 - ✅ Settings (global, wo verfügbar)
 - ✅ Storage (plugin- bzw. komponentenbezogen)
-- ❌ Notifications (in 1.0.7-alpha.5 nicht als öffentliche Plugin-API verfügbar)
+- ❌ Notifications (in 1.0.8-rc.1 nicht als öffentliche Plugin-API verfügbar)
 - ✅ Player (wo die korrespondierende Berechtigung vorliegt)
-- ❌ Window (in 1.0.7-alpha.5 nicht als öffentliche Plugin-API verfügbar)
-- ❌ Dialoge (in 1.0.7-alpha.5 nicht als öffentliche Plugin-API verfügbar)
+- ❌ Window (in 1.0.8-rc.1 nicht als öffentliche Plugin-API verfügbar)
+- ❌ Dialoge (in 1.0.8-rc.1 nicht als öffentliche Plugin-API verfügbar)
 
 ❌ **Direkte Core-Imports sind nicht erlaubt**
 
@@ -338,7 +338,7 @@ Integrationen werden konzeptionell über eine eigene Konfigurationsdatei verwalt
 }
 ```
 
-> Diese Konfigurationsform ist ein Konzept und nicht zwingend der einzige Konfigurationsweg für alle offiziellen Komponenten in 1.0.7-alpha.5.
+> Diese Konfigurationsform ist ein Konzept und nicht zwingend der einzige Konfigurationsweg für alle offiziellen Komponenten in 1.0.8-rc.1.
 
 
 ---

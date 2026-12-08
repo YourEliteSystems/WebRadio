@@ -29,9 +29,14 @@ function createPluginContext(meta) {
       getPort: () => api.httpOrigin.getPort(),
       getPluginUrl: (pluginId, relativePath) => api.httpOrigin.getPluginUrl(pluginId, relativePath),
       
-      // Capability-basierte Origin-Prüfung
+      // Capability-basierte Origin-Prüfung. Plugin-deklarierte externe
+      // Origins zählen nur zusammen mit einer origin-fähigen Capability.
       canAccessOrigin: (origin) => {
-        return PluginPermissions.isOriginAllowed(grantedCapabilities, origin);
+        return PluginPermissions.isOriginAllowed(
+          grantedCapabilities,
+          origin,
+          Array.isArray(meta.externalOrigins) ? meta.externalOrigins : []
+        );
       },
       
       // Verfügbare Capabilities
@@ -54,7 +59,14 @@ function createPluginContext(meta) {
         return [...grantedCapabilities];
       },
       isOriginAllowed: (origin) => {
-        return PluginPermissions.isOriginAllowed(grantedCapabilities, origin);
+        return PluginPermissions.isOriginAllowed(
+          grantedCapabilities,
+          origin,
+          Array.isArray(meta.externalOrigins) ? meta.externalOrigins : []
+        );
+      },
+      getExternalOrigins: () => {
+        return Array.isArray(meta.externalOrigins) ? [...meta.externalOrigins] : [];
       }
     }
   };

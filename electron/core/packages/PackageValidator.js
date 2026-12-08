@@ -5,7 +5,6 @@ const path = require("path");
 const PluginPermissions = require("../plugins/PluginPermissions");
 const CapabilityRegistry = require("../plugins/CapabilityRegistry");
 const PluginWebSessionManager = require("../plugins/PluginWebSessionManager");
-const LogManager = require("../diagnostics/logging/LogManager");
 const {
   PACKAGE_TYPES,
   isValidId,
@@ -15,16 +14,12 @@ const {
   validateCapabilityRequest
 } = require("./PackageModel");
 
-const logger = LogManager.getLogger("PackageValidator");
-
 const FORBIDDEN_ABSOLUTE_PATH_PATTERNS = [
   /^[A-Za-z]:\\/,
   /^\//,
   /\\\.\.\\/,
   /\/\.\.\//
 ];
-
-const FORBIDDEN_FILENAME_CHARS_REGEX = /[<>:"/\\|?*]/;
 
 function containsPathTraversal(relativePath) {
   if (typeof relativePath !== "string") return false;
@@ -59,6 +54,8 @@ function blockingCapabilityDenials(capabilities, permissions) {
   });
 }
 
+const KNOWN_UI_FRAMEWORKS = ["vanilla", "react"];
+
 function validateSecurityConstraints(data, type) {
   const errors = [];
 
@@ -80,6 +77,15 @@ function validateSecurityConstraints(data, type) {
     }
   }
 
+  if (data.ui && typeof data.ui === "object" && typeof data.ui.entry === "string") {
+    if (containsPathTraversal(data.ui.entry)) {
+      errors.push("plugin ui entry path contains traversal artefacts");
+    }
+    if (isAbsolutePathSuspicious(data.ui.entry)) {
+      errors.push("plugin ui entry path must be relative");
+    }
+  }
+
   if (data.css) {
     if (containsPathTraversal(data.css)) {
       errors.push("theme css path contains traversal artefacts");
@@ -89,9 +95,19 @@ function validateSecurityConstraints(data, type) {
     }
   }
 
-  if (data.permissions) {
-    const allowed = PluginPermissions.validatePermissions(data.permissions);
-    const denied = data.permissions.filter((p) => !allowed.includes(p));
+  if (data.styles && typeof data.styles === "object" && typeof data.styles.entry === "string") {
+    if (containsPathTraversal(data.styles.entry)) {
+      errors.push("theme styles.entry path contains traversal artefacts");
+    }
+    if (isAbsolutePathSuspicious(data.styles.entry)) {
+      errors.push("theme styles.entry path must be relative");
+    }
+  }
+
+  if (data.permissions !== undefined && !Array.isArray(data.permissions)) {
+    errors.push("permissions must be an array");
+  } else if (data.permissions) {
+    const denied = PluginPermissions.getUnsupportedPermissions(data.permissions);
     if (denied.length > 0) {
       errors.push(`unknown permissions: ${denied.join(", ")}`);
     }
@@ -174,11 +190,24 @@ function validatePlugin(data) {
     errors.push("plugin renderer must be a string if present");
   }
 
-  if (data.capabilities) {
-    const blocking = blockingCapabilityDenials(data.capabilities, data.permissions);
-    if (blocking.length > 0) {
-      const deniedText = blocking.map((d) => `${d.capability}: ${d.reason}`).join("; ");
-      errors.push(`unacceptable capabilities: ${deniedText}`);
+  if (data.ui !== undefined && data.ui !== null) {
+    if (typeof data.ui === "string") {
+      if (!KNOWN_UI_FRAMEWORKS.includes(data.ui.trim().toLowerCase())) {
+        errors.push(`unsupported plugin ui framework: ${data.ui}`);
+      }
+    } else if (typeof data.ui === "object" && !Array.isArray(data.ui)) {
+      if (data.ui.framework !== undefined && data.ui.framework !== null) {
+        if (typeof data.ui.framework !== "string" || !KNOWN_UI_FRAMEWORKS.includes(data.ui.framework.trim().toLowerCase())) {
+          errors.push(`unsupported plugin ui framework: ${data.ui.framework}`);
+        }
+      }
+      if (data.ui.entry !== undefined && data.ui.entry !== null) {
+        if (typeof data.ui.entry !== "string" || data.ui.entry.trim().length === 0) {
+          errors.push("plugin ui.entry must be a non-empty string if present");
+        }
+      }
+    } else {
+      errors.push("plugin ui must be a string or object");
     }
   }
 
@@ -201,13 +230,35 @@ function validateTheme(data) {
     return { valid: false, errors };
   }
 
-  if (typeof data.css !== "string" || data.css.trim().length === 0) {
-    errors.push("theme css file is missing or invalid");
+  const hasStylesConfig = data.styles !== undefined && data.styles !== null;
+  if (hasStylesConfig) {
+    if (typeof data.styles !== "object" || Array.isArray(data.styles)) {
+      errors.push("theme styles must be an object");
+    } else {
+      const entry = typeof data.styles.entry === "string" ? data.styles.entry.trim() : "";
+      if (!entry) {
+        errors.push("theme styles.entry is missing or invalid");
+      } else if (!/.+\.(scss|sass|css)$/i.test(entry)) {
+        errors.push("theme styles.entry must be a .scss, .sass, or .css file");
+      }
+    }
   }
 
-  const css = data.css.trim();
-  if (!/.+\.css$/.test(css)) {
-    errors.push("theme css file must be a .css file");
+  if (!hasStylesConfig) {
+    if (typeof data.css !== "string" || data.css.trim().length === 0) {
+      errors.push("theme css file is missing or invalid");
+    } else {
+      const css = data.css.trim();
+      if (!/.+\.css$/i.test(css)) {
+        errors.push("theme css file must be a .css file");
+      }
+    }
+  } else if (data.css !== undefined && data.css !== null) {
+    if (typeof data.css !== "string" || data.css.trim().length === 0) {
+      errors.push("theme css file is invalid");
+    } else if (!/.+\.(css|scss|sass)$/i.test(data.css.trim())) {
+      errors.push("theme css file must be a .css, .scss, or .sass file");
+    }
   }
 
   return {

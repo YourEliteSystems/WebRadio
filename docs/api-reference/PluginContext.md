@@ -179,6 +179,19 @@ This is the current public UI registration point for plugins.
 
 ---
 
+# Network and External Links API
+
+Main and renderer plugins use `context.network.fetch(options)` for controlled
+HTTP(S) requests. The broker checks the plugin identity, `network` permission or
+`external-origin` capability, the declared origin allowlist, redirects,
+DNS/private-address rules, response limits and the audit/rate-limit policy.
+Direct external `fetch()` from a renderer plugin view is blocked by its CSP;
+use this namespace instead.
+
+`context.links.openExternal(url)` requires the `external-links` permission and
+opens only HTTPS URLs (HTTP only when the exact origin is declared).
+`javascript:`, `file:`, `data:` and popup windows are rejected.
+
 # HTTP Origin API
 
 Plugins with the appropriate capability can access plugin HTTP-origin helpers through `context.httpOrigin`.
@@ -209,7 +222,7 @@ onState / onNavigationRequired / onError → unsubscribe functions
 getCapabilities()               → supported commands and optional DRM availability
 ```
 
-Each method re-checks the capability at call time. Missing grants throw an error with `code: "CAPABILITY_DENIED"`; unknown sessions fail with `SESSION_NOT_FOUND`; invalid arguments are rejected before any Electron object is touched. `create()` returns only the coarse `{ sessionId, state }`; full metadata requires `web-session-media` through `getState()` or `onState()`. Subscriptions are removed by the returned unsubscribe function and by PluginRuntime on unload. `context.webSession` is a main-process plugin API; there is deliberately no global `window.pluginWebSessionAPI`, because all renderer plugins share one renderer and could impersonate another plugin's capability.
+Each method re-checks the capability at call time. Missing grants throw an error with `code: "CAPABILITY_DENIED"`; unknown sessions fail with `SESSION_NOT_FOUND`; invalid arguments are rejected before any Electron object is touched. `create()` returns only the coarse `{ sessionId, state }`; full metadata requires `web-session-media` through `getState()` or `onState()`. Subscriptions are removed by the returned unsubscribe function and by the plugin host on unload. `context.webSession` is available to main plugins and to isolated renderer plugins through the broker; there is no raw global `window.pluginWebSessionAPI`, and each call is bound to the actual WebContents or host token rather than a supplied plugin ID.
 
 Limitations: `seek`/`setVolume` have no documented arguments and are rejected with `COMMAND_ARGUMENTS_UNSPECIFIED`. There is no settings UI yet to delete a stored session partition; `destroy()` closes the view but keeps cookies so a login survives a restart. Real provider login and playback (for example Google/YouTube Music) were not verified in the development environment.
 

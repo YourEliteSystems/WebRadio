@@ -39,6 +39,8 @@ function isReservedKeyPrefix(key) {
  * ```
  */
 
+const { isValidId } = require("../packages/packageId");
+
 /** Maximale Anzahl Sprachen je Plugin (Schutz vor übergroßen Manifesten). */
 const MAX_LOCALES_PER_PLUGIN = 20;
 
@@ -58,7 +60,7 @@ const MAX_VALUE_LENGTH = 2000;
 function validatePluginLocalization(pluginId, localization) {
     const errors = [];
 
-    if (typeof pluginId !== "string" || !/^[a-z0-9][a-z0-9-]*$/i.test(pluginId)) {
+    if (!isValidId(pluginId)) {
         return {
             valid: false,
             errors: [`Ungültige Plugin-ID für Lokalisierung: ${String(pluginId)}`],

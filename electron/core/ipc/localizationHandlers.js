@@ -2,6 +2,8 @@
 
 const { ipcMain } = require("electron");
 const LocalizationService = require("../localization/LocalizationService");
+const { isSettingsSender, isTrustedAppSender } = require("./ipcTrust");
+const { isValidId } = require("../packages/PackageModel");
 const LogManager = require("../diagnostics/logging/LogManager");
 
 const logger = LogManager.getLogger("LocalizationIpc");
@@ -16,7 +18,8 @@ const logger = LogManager.getLogger("LocalizationIpc");
  * unkontrollierten Argumente.
  */
 function registerLocalizationHandlers() {
-    ipcMain.handle("localization:get-state", () => {
+    ipcMain.handle("localization:get-state", (event) => {
+        if (!isTrustedAppSender(event)) return { ok: false, error: "permission-denied" };
         try {
             return LocalizationService.getState();
         } catch (err) {
@@ -30,7 +33,8 @@ function registerLocalizationHandlers() {
      * Preload; dieser Kanal dient als Fallback (z. B. nach einem Reload) und
      * liefert ausschließlich validierte Anwendungskataloge aus `userData`.
      */
-    ipcMain.handle("localization:get-catalogs", () => {
+    ipcMain.handle("localization:get-catalogs", (event) => {
+        if (!isTrustedAppSender(event)) return { ok: false, error: "permission-denied" };
         try {
             const manager = LocalizationService.manager || LocalizationService.initialize();
             return { ok: true, catalogs: manager.getAppCatalogs() };
@@ -40,7 +44,12 @@ function registerLocalizationHandlers() {
         }
     });
 
-    ipcMain.handle("localization:set-language", (_event, preference) => {
+    ipcMain.handle("localization:set-language", (event, preference) => {
+        // Language is a persisted user preference: only the trusted settings
+        // window may change it. Plugins can still read their own catalogs.
+        if (!isSettingsSender(event)) {
+            return { ok: false, error: "permission-denied" };
+        }
         // Eingaben werden streng validiert; der Service lehnt alles ab, was
         // keine bekannte Präferenz ist (kein Freitext, keine Objekte).
         if (typeof preference !== "string") {
@@ -55,7 +64,8 @@ function registerLocalizationHandlers() {
         }
     });
 
-    ipcMain.handle("localization:get-theme-catalogs", (_event, themeId) => {
+    ipcMain.handle("localization:get-theme-catalogs", (event, themeId) => {
+        if (!isTrustedAppSender(event)) return { ok: false, error: "permission-denied" };
         if (typeof themeId !== "string" || !/^[a-z0-9][a-z0-9-]*$/i.test(themeId)) {
             return { ok: false, error: "invalid-theme-id" };
         }
@@ -72,8 +82,9 @@ function registerLocalizationHandlers() {
         }
     });
 
-    ipcMain.handle("localization:get-plugin-catalogs", (_event, pluginId) => {
-        if (typeof pluginId !== "string" || !/^[a-z0-9][a-z0-9-]*$/i.test(pluginId)) {
+    ipcMain.handle("localization:get-plugin-catalogs", (event, pluginId) => {
+        if (!isTrustedAppSender(event)) return { ok: false, error: "permission-denied" };
+        if (!isValidId(pluginId)) {
             return { ok: false, error: "invalid-plugin-id" };
         }
 
@@ -89,8 +100,9 @@ function registerLocalizationHandlers() {
         }
     });
 
-    ipcMain.handle("localization:get-plugin-translations", (_event, pluginId) => {
-        if (typeof pluginId !== "string" || !/^[a-z0-9][a-z0-9-]*$/i.test(pluginId)) {
+    ipcMain.handle("localization:get-plugin-translations", (event, pluginId) => {
+        if (!isTrustedAppSender(event)) return { ok: false, error: "permission-denied" };
+        if (!isValidId(pluginId)) {
             return { ok: false, error: "invalid-plugin-id" };
         }
 

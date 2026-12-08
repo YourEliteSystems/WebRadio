@@ -1,0 +1,46 @@
+:root {
+  /* Emerald Theme - Dunkle Oberflächen mit Smaragdgrün-Akzenten */
+
+  /* Background Colors */
+  --bg-main: #0f172a;
+  --bg-sidebar: rgba(15, 23, 42, 0.9);
+  --bg-card: rgba(20, 30, 46, 0.75);
+  --bg-card-hover: rgba(30, 41, 59, 0.85);
+
+  /* Titlebar */
+  --titlebar-bg: #0c1220;
+
+  /* Text Colors */
+  --text-main: #ecfdf5;
+  --text-muted: #a7f3d0;
+
+  /* Plugin View Fallbacks */
+  --bg: #0f172a;
+  --text: #ecfdf5;
+
+  /* Accent Colors - Emerald Green */
+  --accent-color: #10b981;
+  --accent-hover: #059669;
+  --accent-glow: rgba(16, 185, 129, 0.35);
+
+  /* Border Colors */
+  --border-color: rgba(16, 185, 129, 0.15);
+  --glass-border: 1px solid rgba(16, 185, 129, 0.15);
+
+  /* Release Channel Colors */
+  --release-alpha: #ef4444;
+  --release-beta: #f59e0b;
+  --release-rc: #8b5cf6;
+  --release-stable: #22c55e;
+
+  /* Shadows */
+  --shadow-sm: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -1px rgba(0, 0, 0, 0.2);
+  --shadow-glow: 0 0 15px rgba(16, 185, 129, 0.3);
+
+  /* Transition */
+  --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Additional Variables */
+  --font-family: 'Inter', system-ui, sans-serif;
+  --channel-icon-color: #10b981;
+}

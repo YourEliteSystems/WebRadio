@@ -39,6 +39,8 @@ This means:
 │      ↓                                      │
 │  PackageInstaller                           │
 │      ↓                                      │
+│  FilesPolicy (safe filesystem operations)   │
+│      ↓                                      │
 │  PackageRegistry                            │
 │                                             │
 └─────────────────────┬───────────────────────┘
@@ -115,11 +117,30 @@ await PackageInstaller.update(packageId, sourcePath, type, options);
 await PackageInstaller.remove(packageId, options);
 ```
 
+`remove()` deletes package files by default (`deleteFiles: true`). Only an explicit
+`deleteFiles: false` keeps them behind, for example during migrations. If recorded
+files exist but cannot be removed (locked file, path outside allowed targets), the
+uninstall aborts and the registry entry stays intact instead of leaving an
+undiscoverable orphan.
+
 **Does NOT:**
 
 * Load or execute plugin code
 * Start runtime
 * Invoke PluginManager or ThemeManager directly
+
+### FilesPolicy
+
+Centralizes every filesystem decision of the installation layer.
+
+**Responsibilities:**
+
+* Validation of install base directories and allowed install targets
+* Safe relative path resolution and Path-Traversal rejection
+* Symlink-rejecting recursive copy
+* Atomic directory replacement and removal inside allowed targets
+
+The `PackageRegistry` stores metadata only and performs no package file operations itself.
 
 ### PackageRegistry
 
@@ -130,7 +151,9 @@ Manages metadata for installed packages.
 * Package ID
 * Type
 * Version
-* Installation path (relative to userData)
+* Installation path (relative to its install base)
+* Install base at installation time (`baseDir`, so uninstall still finds the files
+  after the base directory changed)
 * Source (local, future: GitHub, HTTP, Store)
 * Enabled/disabled state
 * Installation/update timestamps
@@ -158,7 +181,13 @@ installation
 registry update
 ```
 
-**Provides runtime callbacks:**
+**Provides runtime callbacks**, wired by `Application` after initialization. They
+trigger only runtime rescans (`PluginManager` enable/disable + reload,
+`ThemeManager` disabled-theme list + reload) and contain no package logic. The
+reverse direction is bridged in `pluginHandlers`: toggling a package-managed
+plugin from the plugin settings updates its `PackageRegistry` entry and emits the
+corresponding `package:enabled`/`package:disabled` event, so the installation
+status and the runtime state cannot drift apart:
 
 ```javascript
 PackageManager.setRuntimeCallbacks({
@@ -180,17 +209,21 @@ Discovers plugins from the filesystem.
 
 **Discovery sources:**
 
-* `userData/plugins/` – user plugins
-* `app/plugins/` – app-bundled plugins (development/resources)
+* `userData/plugins/` – default user plugins
+* `<configured-install-base>/plugins/` – packages installed in an alternative
+  base registered through `StorageManager`
 
 **Manifest priority:**
 
-1. `install.json` → uses `manifest` field to find the actual manifest
-2. `plugin.json` – legacy plugin manifest
-3. `manifest.json` – generic manifest
-4. Fallback to directory name
+1. `plugin.json` – primary plugin manifest
+2. `manifest.json` – legacy/generic manifest
 
-**NO dependency on:** PackageManager, PackageRegistry
+Runtime discovery **never reads `install.json`** and does not derive manifest
+paths from installation metadata. Missing optional metadata does not affect
+discovery. Duplicate plugin IDs are resolved deterministically: the later
+configured base wins.
+
+**NO dependency on:** PackageManager, PackageRegistry for discovery
 
 ### ThemeLoader
 
@@ -198,15 +231,14 @@ Discovers themes from the filesystem.
 
 **Discovery sources:**
 
-* `userData/themes/` – user themes
+* `userData/themes/` – default user themes
+* `<configured-install-base>/themes/` – themes installed in an alternative
+  base registered through `StorageManager`
 * `app/themes/` – app-bundled themes
 
-**Manifest priority:**
+**Manifest:** `theme.json` only. Theme discovery never reads `install.json`.
 
-1. `install.json` → uses `manifest` field
-2. `theme.json` – legacy theme manifest
-
-**NO dependency on:** PackageManager, PackageRegistry
+**NO dependency on:** PackageManager, PackageRegistry for discovery
 
 ### PluginManager / ThemeManager
 
@@ -256,23 +288,30 @@ The installation target is determined by the package type and cannot be freely s
 
 ## Registry Paths
 
-The registry stores paths **relative to userData**:
+The registry stores paths **relative to the package's installation base** and records that base in `baseDir`:
 
 ```json
 {
   "id": "com.example.myplugin",
   "type": "plugin",
   "path": "plugins/com.example.myplugin",
+  "baseDir": "C:\\Users\\me\\AppData\\Roaming\\webradio",
   "version": "1.2.0"
 }
 ```
 
+The default base is `userData`. A package installed through a configured alternative
+`installBaseDir` is stored relative to that base, and the base itself is persisted so
+uninstallation still targets the correct files after a later base change.
+
 **NOT allowed:**
 
-* Absolute paths
-* Paths outside `userData/plugins/` or `userData/themes/`
+* Absolute `path` values (the exception is a legacy/absolute stored path inside a
+  known installation base; removal still validates it against that base)
+* Paths outside `<base>/plugins/` or `<base>/themes/` for a known base
 * Paths in `package-data/`
 * App directory paths
+* `baseDir` values that the process does not know as an installation base
 
 ---
 
@@ -306,8 +345,9 @@ The optional `install.json` describes installation metadata.
 
 **Runtime behavior:**
 
-* PluginLoader and ThemeLoader can read `install.json` to find the manifest
-* But they **do not require** it
+* PluginLoader and ThemeLoader **never read `install.json`**; runtime discovery uses
+  `plugin.json`/`manifest.json` (plugins) and `theme.json` (themes) exclusively
+* Installation metadata therefore cannot influence runtime discovery or execution
 * Missing `install.json` does not prevent runtime discovery
 
 ---
@@ -390,6 +430,70 @@ Update/remove registry entry
 ```
 
 **Important:** Only registry-managed installations are removed. Arbitrary/manual packages are not deleted.
+
+## Local Source Boundary
+
+`package:install` and `package:update` accept a local directory only from an
+explicit allowlist: the managed `userData/package-data` tree and the roots of
+`LocalSource`. The resolved path must stay inside a root (including realpath
+checks against symlink escapes); everything else is rejected with
+`PACKAGE_NOT_ALLOWED`. The install base itself is deliberately **not** a source
+root. This matters because plugin renderer scripts share the window with the
+application. `packageAPI`, `diagnosticsAPI`, `shellAPI`, and integration mutations are
+exposed only in the settings window, but the main process independently rejects
+privileged calls from every other sender; without both boundaries any readable directory could be
+installed as a plugin and its `main.js` executed in the main process.
+`setInstallBaseDir()` only changes where packages are installed and never
+widens the allowed sources. The active base and every additional base are
+persisted in `settings.json` (`packageInstallBase`, `packageInstallBases`) and
+loaded again during storage initialization, so plugin/theme discovery and the
+installer keep using the same directories after a restart. Missing configured
+bases are skipped by discovery rather than recreated at arbitrary paths.
+
+Removal is transactional: the package tree is moved to a base-local
+`.package-trash` directory, the registry entry is removed, and the files are
+restored if the registry write fails. If a registry entry points at a base that
+is no longer configured, removal is refused instead of dropping the entry and
+leaving an executable orphan; updates and replace-installs likewise update in
+the existing base or fail rather than creating a second copy.
+
+`plugins.json` is written atomically (temp file + rename) and its path is
+checked for links/junctions. A corrupt or unreadable file is treated as
+fail-safe: only explicitly `enabled: true` entries start; it is never silently
+replaced by an all-enabled default. `registry.json` behaves similarly and keeps
+a `.corrupt-<timestamp>` copy for diagnosis. A corrupt package registry disables
+all plugins for that boot instead of falling back to legacy activation.
+
+The package-data directory also carries a `.initialized` marker. A missing
+`registry.json` is only treated as a fresh installation when that marker is
+also absent. If the marker exists, the registry is known to have been
+initialized before; the package inventory is recovered from the configured
+plugin/theme roots with `enabled: false` (fail-closed), so deleting the registry
+cannot silently re-enable previously disabled plugins. Fresh installs write the
+marker after creating the first registry.
+
+Cross-volume updates use a copy fallback when `rename()` returns `EXDEV`: the
+package is copied into a temporary directory on the destination volume, renamed
+atomically into place, and only then is the source removed. The existing
+backup/rollback sequence is unchanged, so a failed promotion leaves the old
+plugin tree restorable.
+
+## Renderer capability limits
+
+Plugin renderer scripts share the main renderer window. Management surfaces
+(`packageAPI`, plugin/package toggles, app/plugin updates, `diagnosticsAPI`,
+`shellAPI`, integration mutations, and provider registry mutations) are exposed
+only to the registered settings window and additionally enforced by the main
+process. Normal playback, window controls, and theme selection remain reachable
+from the shared renderer because they are part of the application's normal UI
+surface. MediaHub OAuth/search, language writes, theme reload/folder opening,
+and every package/update surface are settings-only in both the preload and the
+main process. Player provider registration and activation are likewise
+settings-only; plugins register their own providers through `PluginAPI`, which
+binds each provider to `plugin:<id>` ownership. They are **not** isolated per
+plugin; complete per-plugin isolation would require separate sandboxed
+renderer frames/processes. See the plugin SDK ownership rules for the
+trusted-plugin-context model.
 
 ---
 
@@ -572,7 +676,7 @@ window.webRadio.plugins.list()
 window.webRadio.plugins.get(...)
 ```
 
-The renderer **never** gets direct filesystem access. All path and manifest validation stays in the main process.
+The renderer **never** gets direct filesystem access. All path and manifest validation stays in the main process. Local install/update sources are restricted to the managed package-data tree; arbitrary filesystem paths are rejected with `PACKAGE_NOT_ALLOWED`.
 
 ---
 

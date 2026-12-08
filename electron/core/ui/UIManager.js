@@ -30,7 +30,16 @@ class UIManager {
 
     }
 
-    unregister(id) {
+    unregister(id, pluginId = null) {
+
+        if (pluginId) {
+            const existing = UIRegistry.get(id);
+            if (existing && existing.pluginId && existing.pluginId !== pluginId) {
+                throw new Error(
+                    `UI-Element "${id}" gehört einem anderen Plugin ("${existing.pluginId}").`
+                );
+            }
+        }
 
         UIRegistry.unregister(id);
 

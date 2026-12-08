@@ -52,6 +52,9 @@ class PluginUpdateService {
     // Optionaler Adapter für Übersetzungskataloge (Provisionierung/Rollback
     // sind Teil des Installationsvorgangs).
     this.localizationAdapter = options.localizationAdapter || null;
+    // Wird nach einer erfolgreichen Installation aufgerufen, damit die
+    // Package-Registry denselben Stand wie das Dateisystem erhält.
+    this.onInstalled = typeof options.onInstalled === "function" ? options.onInstalled : null;
     this.catalog = options.catalogClient || new PluginCatalogClient(options.catalogOptions);
     this.store = options.store || new PluginUpdateStore({
       filePath: path.join(options.updatesRoot, "state.json")
@@ -329,6 +332,13 @@ class PluginUpdateService {
       }
 
       const permissions = UpdateManifest.diffPermissions(manifest, parsed);
+      const securityChanges = {
+        permissions: permissions.added,
+        capabilities: permissions.addedCapabilities,
+        webSessionOrigins: permissions.addedWebSessionOrigins,
+        externalOrigins: permissions.addedExternalOrigins
+      };
+      const requiresPermissionApproval = Object.values(securityChanges).some((list) => list.length > 0);
       const compatible = semver.satisfies(this.appVersion, parsed.engines.webradio);
       const isNewer = semver.compare(parsed.version, manifest.version) > 0;
       const base = {
@@ -342,6 +352,7 @@ class PluginUpdateService {
         downloadHost: this._hostOf(parsed.release.downloadUrl),
         signature,
         permissions,
+        securityChanges,
         published: true,
         integrity: "not_checked",
         lastCheckedAt: new Date().toISOString()
@@ -382,7 +393,7 @@ class PluginUpdateService {
       return this._record(pluginId, {
         ...base,
         status: "update_available",
-        requiresPermissionApproval: permissions.added.length > 0,
+        requiresPermissionApproval,
         requiresUnsignedApproval: signature.status === "unsigned",
         manifest: parsed
       });
@@ -467,15 +478,29 @@ class PluginUpdateService {
       if (cached.requiresUnsignedApproval && options.allowUnsigned !== true) {
         return { ok: false, code: "signature_required", message: "Nicht signierte Updates benötigen eine ausdrückliche Bestätigung." };
       }
+      // Zustimmung wird für JEDE Erweiterung verlangt – nicht nur für
+      // Permissions. Zusätzliche Capabilities, WebSession-Origins und externe
+      // Origins erweitern den erreichbaren Funktionsumfang ebenso.
       if (cached.requiresPermissionApproval) {
-        const approved = new Set(Array.isArray(options.approvedPermissions) ? options.approvedPermissions : []);
-        const missing = cached.permissions.added.filter((permission) => !approved.has(permission));
-        if (missing.length > 0) {
+        const groups = [
+          { key: "permissions", added: cached.permissions?.added, approved: options.approvedPermissions },
+          { key: "capabilities", added: cached.permissions?.addedCapabilities, approved: options.approvedCapabilities },
+          { key: "webSessionOrigins", added: cached.permissions?.addedWebSessionOrigins, approved: options.approvedWebSessionOrigins },
+          { key: "externalOrigins", added: cached.permissions?.addedExternalOrigins, approved: options.approvedExternalOrigins }
+        ];
+        const missing = {};
+        for (const group of groups) {
+          const approved = new Set(Array.isArray(group.approved) ? group.approved : []);
+          const unapproved = (Array.isArray(group.added) ? group.added : [])
+            .filter((item) => !approved.has(item));
+          if (unapproved.length > 0) missing[group.key] = unapproved;
+        }
+        if (Object.keys(missing).length > 0) {
           return {
             ok: false,
             code: "permissions_not_approved",
-            message: "Zusätzliche Berechtigungen müssen bestätigt werden.",
-            details: { added: cached.permissions.added }
+            message: "Zusätzliche Berechtigungen, Capabilities oder Origins müssen bestätigt werden.",
+            details: { added: cached.permissions.added, missing, securityChanges: cached.securityChanges || null }
           };
         }
       }
@@ -525,6 +550,9 @@ class PluginUpdateService {
         manifest: work,
         packagePath: downloadPath,
         approvedPermissions: options.approvedPermissions || [],
+        approvedCapabilities: options.approvedCapabilities || [],
+        approvedWebSessionOrigins: options.approvedWebSessionOrigins || [],
+        approvedExternalOrigins: options.approvedExternalOrigins || [],
         localization: this.localizationAdapter,
         reload: async () => {
           const result = await this.reloadPlugins();
@@ -549,6 +577,39 @@ class PluginUpdateService {
         backupPreserved: true
       });
       this.store.updatePluginState(pluginId, { channel: this._channelFor(pluginId, {}), lastCheckedAt: new Date().toISOString() });
+
+      if (this.onInstalled) {
+        try {
+          await this.onInstalled({
+            pluginId,
+            version: installation.version,
+            pluginDirectory: installed.path
+          });
+        } catch (error) {
+          // Die Dateien sind bereits ersetzt. Der Fehler wird als eigener
+          // Zustand gemeldet und beim nächsten Start abgeglichen; ein stilles
+          // "ok" würde eine dauerhafte Registry-Drift verbergen.
+          this.logger.error(`[PluginUpdate] Registry-Sync fehlgeschlagen (${pluginId}): ${error.message}`);
+          this._record(pluginId, {
+            status: "updated_sync_error",
+            installedVersion: installation.version,
+            availableVersion: null,
+            integrity: "verified",
+            error: {
+              code: "registry_sync_failed",
+              message: "Update installiert, aber die Package-Registry konnte nicht aktualisiert werden."
+            }
+          });
+          return {
+            ...installation,
+            ok: false,
+            code: "registry_sync_failed",
+            message: "Update installiert, aber die Package-Registry konnte nicht aktualisiert werden.",
+            installedVersion: installation.version
+          };
+        }
+      }
+
       return installation;
     } catch (error) {
       this.logger.error(`[PluginUpdate] Update ${pluginId} fehlgeschlagen: ${error.message}`);

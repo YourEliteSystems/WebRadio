@@ -17,31 +17,56 @@ const PLUGIN_API_VERSION = "1.3.0";
 
 function create(meta = {}) {
   const pluginId = meta.id || "anonymous";
-  const permissions = Array.isArray(meta.permissions) ? meta.permissions : [];
+  const permissions = PluginPermissions.validatePermissions(meta.permissions);
   const capabilityValidation = PluginPermissions.validateCapabilities(meta.capabilities || [], permissions);
   const grantedCapabilities = new Set(capabilityValidation.granted);
   const playerSubscriptions = new Set();
+  const playerOwner = `plugin:${pluginId}`;
+  const ownedPlayerProviders = new Set();
   const webSessionSubscriptions = new Set();
   const webSessionSessions = new Set();
   /** @type {Object|null|false} Lazy erzeugte, gescopte Localization API. */
   let localizationApi = null;
 
+  /**
+   * Zentrale, tatsächlich durchgesetzte Rechteprüfung. Sie liegt an der
+   * Stelle des Zugriffs – nicht nur im Manifest oder in der Dokumentation.
+   */
+  function checkPermission(permission, feature) {
+    if (!PluginPermissions.hasPermission(permissions, permission)) {
+      const msg = `[PluginAPI] Plugin "${pluginId}" benötigt die Berechtigung "${permission}" für ${feature}.`;
+      LogManager.getLogger(`Plugin:${pluginId}`).warn(msg);
+      const error = new Error(msg);
+      error.code = "PERMISSION_DENIED";
+      throw error;
+    }
+  }
+
   function checkNavPermission() {
-    if (!PluginPermissions.hasPermission(permissions, "navigation")) {
-      const msg = `[PluginAPI] Plugin "${pluginId}" benötigt die Berechtigung "navigation", um auf die Navigation Extension API zuzugreifen.`;
-      const logger = LogManager.getLogger(`Plugin:${pluginId}`);
-      logger.error(msg);
-      throw new Error(msg);
+    checkPermission("navigation", "die Navigation Extension API");
+  }
+
+  function checkHttpOriginAccess() {
+    if (!PluginPermissions.usesPluginHttpEnvironment(meta)) {
+      const msg = `[PluginAPI] Plugin "${pluginId}" nutzt die lokale Plugin-HTTP-Umgebung nicht (Capability "http-origin" fehlt).`;
+      const error = new Error(msg);
+      error.code = "CAPABILITY_DENIED";
+      throw error;
+    }
+  }
+
+  function assertOwnPluginId(requestedId, feature) {
+    if (requestedId !== pluginId) {
+      const error = new Error(
+        `[PluginAPI] Plugin "${pluginId}" darf über ${feature} nicht auf das Plugin "${String(requestedId)}" zugreifen.`
+      );
+      error.code = "FOREIGN_PLUGIN_ACCESS";
+      throw error;
     }
   }
 
   function checkPlayerPermission() {
-    if (!PluginPermissions.hasPermission(permissions, "player")) {
-      const msg = `[PluginAPI] Plugin "${pluginId}" benötigt die Berechtigung "player", um auf die Player API zuzugreifen.`;
-      const logger = LogManager.getLogger(`Plugin:${pluginId}`);
-      logger.error(msg);
-      throw new Error(msg);
-    }
+    checkPermission("player", "die Player API");
   }
 
   function getPublicMediaState() {
@@ -75,7 +100,9 @@ function create(meta = {}) {
     if (!PluginPermissions.hasPermission(permissions, "media-control") || !hasGrantedCapability("media-controls")) {
       const msg = `[PluginAPI] Plugin "${pluginId}" benötigt die Berechtigung "media-control" und die Capability "media-controls", um System-Mediensteuerungen zu verwenden.`;
       LogManager.getLogger(`Plugin:${pluginId}`).warn(msg);
-      throw new Error(msg);
+      const error = new Error(msg);
+      error.code = "PERMISSION_DENIED";
+      throw error;
     }
   }
 
@@ -92,18 +119,27 @@ function create(meta = {}) {
 
     events: {
       on(event, callback) {
+        checkPermission("events", "event subscriptions");
+        if (typeof callback !== "function") throw new TypeError("events.on erwartet eine Funktion");
         eventBus.on(event, callback);
       },
 
       once(event, callback) {
+        checkPermission("events", "event subscriptions");
+        if (typeof callback !== "function") throw new TypeError("events.once erwartet eine Funktion");
         eventBus.once(event, callback);
       },
 
       off(event, callback) {
+        checkPermission("events", "event subscriptions");
         eventBus.off(event, callback);
       },
 
       emit(event, payload) {
+        // Ein Plugin darf keine Core-/Fremd-Events fälschen. Eigene Events
+        // bleiben über den Namen präfixierbar, werden aber ebenfalls nur mit
+        // der Berechtigung "events" abgesetzt.
+        checkPermission("events", "event emission");
         eventBus.emit(event, payload);
       }
     },
@@ -135,56 +171,64 @@ function create(meta = {}) {
       },
 
       getTree() {
+        checkNavPermission();
         return NavigationManager.getTree();
       },
 
       getSections() {
+        checkNavPermission();
         return NavigationManager.getSections();
       },
 
       getItems(sectionId) {
+        checkNavPermission();
         return NavigationManager.getItems(sectionId);
       }
     },
 
     storage: {
       exists() {
+        checkPermission("storage", "Plugin-Storage");
         return fs.existsSync(PluginStorage.getPluginFile(meta.id));
       },
 
       read() {
+        checkPermission("storage", "Plugin-Storage");
         return PluginStorage.read(meta.id);
       },
 
       write(data) {
+        checkPermission("storage", "Plugin-Storage");
         PluginStorage.write(meta.id, data);
       },
 
       delete() {
-        const file = PluginStorage.getPluginFile(meta.id);
-        if (fs.existsSync(file)) {
-          fs.unlinkSync(file);
-        }
+        checkPermission("storage", "Plugin-Storage");
+        PluginStorage.clear(meta.id);
       },
 
       get(key) {
+        checkPermission("storage", "Plugin-Storage");
         const data = PluginStorage.read(meta.id);
         return data[key];
       },
 
       set(key, value) {
+        checkPermission("storage", "Plugin-Storage");
         const data = PluginStorage.read(meta.id);
         data[key] = value;
         PluginStorage.write(meta.id, data);
       },
 
       remove(key) {
+        checkPermission("storage", "Plugin-Storage");
         const data = PluginStorage.read(meta.id);
         delete data[key];
         PluginStorage.write(meta.id, data);
       },
 
       has(key) {
+        checkPermission("storage", "Plugin-Storage");
         const data = PluginStorage.read(meta.id);
         return key in data;
       }
@@ -192,34 +236,45 @@ function create(meta = {}) {
 
     httpOrigin: {
       getUrl() {
+        checkHttpOriginAccess();
         return PluginHttpServer.getUrl();
       },
       getPort() {
+        checkHttpOriginAccess();
         return PluginHttpServer.getPort();
       },
-      getPluginUrl(pluginId, relativePath) {
+      getPluginUrl(requestedPluginId, relativePath) {
+        checkHttpOriginAccess();
+        // Ein Plugin erhält ausschließlich URLs seiner eigenen Assets. Die
+        // frühere Implementierung reichte jede fremde Plugin-ID ungeprüft an
+        // den Server weiter.
+        assertOwnPluginId(requestedPluginId, "httpOrigin.getPluginUrl");
         return PluginHttpServer.getPluginUrl(pluginId, relativePath);
       }
     },
 
     settings: {
       get(key) {
+        checkPermission("settings", "globale Einstellungen");
         const settings = SettingsManager.get();
         return settings[key];
       },
 
       set(key, value) {
+        checkPermission("settings", "globale Einstellungen");
         const settings = SettingsManager.get();
         settings[key] = value;
         SettingsManager.update(settings);
       },
 
       has(key) {
+        checkPermission("settings", "globale Einstellungen");
         const settings = SettingsManager.get();
         return key in settings;
       },
 
       delete(key) {
+        checkPermission("settings", "globale Einstellungen");
         const settings = SettingsManager.get();
         delete settings[key];
         SettingsManager.update(settings);
@@ -228,14 +283,16 @@ function create(meta = {}) {
 
     ui: {
       register(item) {
+        checkPermission("ui", "Plugin-UI-Registrierung");
         UIManager.register(item, {
-          pluginId: meta.id,
+          id: pluginId,
           version: meta.version,
           source: "plugin"
         });
       },
       unregister(id) {
-        UIManager.unregister(id);
+        checkPermission("ui", "Plugin-UI-Registrierung");
+        UIManager.unregister(id, pluginId);
       }
     },
 
@@ -255,7 +312,14 @@ function create(meta = {}) {
         if (!spec || !spec.id) {
           throw new Error(`[PluginAPI:${pluginId}] registerProvider: spec.id ist erforderlich.`);
         }
-        return playerManager.registerProvider(spec.id, spec);
+        const handle = playerManager.registerProvider(spec.id, spec, { owner: playerOwner });
+        ownedPlayerProviders.add(spec.id);
+        return {
+          unregister: () => {
+            ownedPlayerProviders.delete(spec.id);
+            return handle.unregister();
+          }
+        };
       },
 
       /**
@@ -264,7 +328,8 @@ function create(meta = {}) {
        */
       unregisterProvider(id) {
         checkPlayerPermission();
-        playerManager.unregisterProvider(id);
+        playerManager.unregisterProvider(id, { owner: playerOwner });
+        ownedPlayerProviders.delete(id);
       },
 
       /**
@@ -273,7 +338,9 @@ function create(meta = {}) {
        */
       setActiveProvider(id) {
         checkPlayerPermission();
-        playerManager.setActiveProvider(id);
+        // Ownership wird im PlayerManager durchgesetzt: ein Plugin darf nur
+        // seinen eigenen Provider aktivieren, niemals Core- oder Fremd-Provider.
+        playerManager.setActiveProvider(id, { owner: playerOwner });
       },
 
       /**
@@ -281,6 +348,7 @@ function create(meta = {}) {
        * @returns {object}
        */
       getState() {
+        checkPlayerPermission();
         return playerManager.getState();
       },
 
@@ -290,7 +358,14 @@ function create(meta = {}) {
        * @returns {Function}  unsubscribe()
        */
       subscribe(callback) {
-        return playerManager.subscribe(callback);
+        checkPlayerPermission();
+        if (typeof callback !== "function") throw new TypeError("player.subscribe erwartet eine Funktion");
+        const unsubscribe = playerManager.subscribe(callback);
+        playerSubscriptions.add(unsubscribe);
+        return () => {
+          unsubscribe();
+          playerSubscriptions.delete(unsubscribe);
+        };
       },
 
       /**
@@ -301,7 +376,7 @@ function create(meta = {}) {
        */
       updateProviderState(providerId, state) {
         checkPlayerPermission();
-        playerManager.updateProviderState(providerId, state);
+        playerManager.updateProviderState(providerId, state, { owner: playerOwner });
       }
     },
 
@@ -322,7 +397,12 @@ function create(meta = {}) {
           error.code = "SESSION_EXISTS";
           throw error;
         }
-        const state = PluginWebSessionManager.create(pluginId, meta.webSessionOrigins, options);
+        const state = PluginWebSessionManager.create(
+          pluginId,
+          meta.webSessionOrigins,
+          options,
+          meta._isolationPolicy || null
+        );
         if (typeof sessionId === "string") webSessionSessions.add(sessionId);
         // Ohne `web-session-media` bleibt die Antwort auf die grobe
         // Sitzungsidentität beschränkt; Metadaten und Aktionen erfordern
@@ -436,12 +516,25 @@ function create(meta = {}) {
     },
 
     dispose() {
+      for (const providerId of [...ownedPlayerProviders]) {
+        try {
+          playerManager.unregisterProvider(providerId, { owner: playerOwner });
+        } catch (err) {
+          LogManager.getLogger(`Plugin:${pluginId}`).warn(
+            `Player-Provider "${providerId}" konnte beim Unload nicht entfernt werden: ${err.message}`
+          );
+        }
+        ownedPlayerProviders.delete(providerId);
+      }
       for (const unsubscribe of playerSubscriptions) unsubscribe();
       playerSubscriptions.clear();
       for (const unsubscribe of webSessionSubscriptions) unsubscribe();
       webSessionSubscriptions.clear();
       PluginWebSessionManager.hidePlugin(pluginId);
       webSessionSessions.clear();
+      try {
+        UIManager.unregisterPlugin(pluginId);
+      } catch { /* ignore */ }
       try {
         const LocalizationService = require("../localization/LocalizationService");
         LocalizationService.disposePluginAPI(pluginId);

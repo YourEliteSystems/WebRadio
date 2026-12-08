@@ -27,6 +27,7 @@ const pushEvents = [];
 const fakeWindow = {
   isDestroyed: () => false,
   webContents: {
+    id: 7001,
     isDestroyed: () => false,
     send(channel, data) { pushEvents.push({ channel, data }); }
   }
@@ -47,6 +48,8 @@ LogManager.initialize({ transports: [] });
 // ─── Module laden ─────────────────────────────────────────────────────────────
 const playerManager = require("../../electron/core/player/PlayerManager");
 const { PLAYER_STATES } = playerManager;
+const IpcTrust = require("../../electron/core/ipc/ipcTrust");
+IpcTrust.setSettingsSenderIdForTests(fakeWindow.webContents.id);
 const registerPlayerHandlers = require("../../electron/core/ipc/playerHandlers");
 
 const windowManager = { getMainWindow: () => fakeWindow };

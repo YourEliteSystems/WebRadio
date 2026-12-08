@@ -12,8 +12,89 @@ const VALID_PERMISSIONS = [
     "notifications",
     "network",
     "player",
-    "media-control"
+    "media-control",
+    "history",
+    "external-links"
 ];
+
+// Declarations accepted from manifests. `*` is the legacy shorthand and
+// `http-origin` is a legacy capability/opt-in marker that older plugins put in
+// their permission list. Both are normalized before runtime; neither is
+// re-evaluated as a wildcard later. Keeping the marker declarable is required
+// for backward compatibility with manifests such as
+// `permissions: ["player", "http-origin"]`.
+const LEGACY_PERMISSION_DECLARATIONS = Object.freeze(["*", "http-origin"]);
+const DECLARABLE_PERMISSIONS = new Set([...VALID_PERMISSIONS, ...LEGACY_PERMISSION_DECLARATIONS]);
+
+/**
+ * Rechte, die bei der Legacy-Wildcard `*` für nicht vertrauenswürdige
+ * Drittanbieter-Plugins NICHT automatisch gewährt werden. Sie können nur
+ * durch eine ausdrückliche, persistierte Nutzerzustimmung freigegeben werden
+ * (siehe PluginTrust). Explizit deklarierte Rechte bleiben davon unberührt:
+ * das Manifest nennt sie sichtbar, und der Installer zeigt sie an.
+ *
+ * `http-origin` ist bewusst nicht enthalten: es ist lediglich die lokale
+ * Auslieferung eigener Dateien und keine weitreichende externe Befugnis.
+ */
+const CONSENT_REQUIRED_PERMISSIONS = Object.freeze([
+    "player",
+    "media-control",
+    "settings",
+    "network",
+    "history",
+    "external-links"
+]);
+
+// `*` is a legacy manifest shorthand. It is expanded once, before the plugin
+// reaches PluginAPI/capability checks, into the explicit permission set of this
+// build. No wildcard is stored or re-evaluated at runtime. `http-origin` is not
+// a normal permission (it is a capability), but legacy wildcard manifests used
+// it implicitly to opt into the local plugin HTTP environment; the marker keeps
+// that behavior without granting any new external origin.
+function expandPermissions(permissions = []) {
+    if (!Array.isArray(permissions)) {
+        return [];
+    }
+    const result = [];
+    const seen = new Set();
+    const add = (permission) => {
+        if (typeof permission !== "string" || seen.has(permission)) return;
+        seen.add(permission);
+        result.push(permission);
+    };
+
+    for (const rawPermission of permissions) {
+        if (typeof rawPermission !== "string") continue;
+        const permission = rawPermission.trim();
+        if (permission === "*") {
+            for (const known of VALID_PERMISSIONS) add(known);
+            add("http-origin");
+        } else if (VALID_PERMISSIONS.includes(permission) || permission === "http-origin") {
+            // Preserve an explicitly declared legacy HTTP opt-in; the marker is
+            // consumed by usesPluginHttpEnvironment(), not granted as a normal
+            // permission.
+            add(permission);
+        }
+    }
+    return result;
+}
+
+/**
+ * Returns the raw declarations that are neither a known permission nor an
+ * accepted legacy marker. This is the single validation contract used by the
+ * package validator, so package installation and runtime discovery agree on
+ * wildcard and `http-origin` compatibility.
+ * @param {unknown} permissions
+ * @returns {string[]}
+ */
+function getUnsupportedPermissions(permissions) {
+    if (!Array.isArray(permissions)) {
+        return [];
+    }
+    return permissions
+        .filter((permission) => typeof permission !== "string" || !DECLARABLE_PERMISSIONS.has(permission.trim()))
+        .map((permission) => (typeof permission === "string" ? permission.trim() : String(permission)));
+}
 
 const CapabilityRegistry = require("./CapabilityRegistry");
 
@@ -23,10 +104,7 @@ const CapabilityRegistry = require("./CapabilityRegistry");
  * @returns {string[]}
  */
 function validatePermissions(permissions = []) {
-    if (!Array.isArray(permissions)) {
-        return [];
-    }
-    return permissions.filter((p) => VALID_PERMISSIONS.includes(p) || p === "*");
+    return expandPermissions(permissions);
 }
 
 /**
@@ -34,10 +112,7 @@ function validatePermissions(permissions = []) {
  * Nur solche, die tatsächlich im Manifest angegeben wurden und gültig sind.
  */
 function pluginsPermissions(permissions = []) {
-    if (!Array.isArray(permissions)) {
-        return [];
-    }
-    return permissions.filter((p) => VALID_PERMISSIONS.includes(p) || p === "*");
+    return expandPermissions(permissions);
 }
 
 /**
@@ -45,11 +120,16 @@ function pluginsPermissions(permissions = []) {
  * `external-origin` wird NICHT als normale Permission behandelt.
  */
 function hasPermission(permissions = [], permission) {
+    // Fail closed: ein fehlendes oder ungültiges Rechte-Array bedeutet keine
+    // Rechte. Frühere Versionen gewährten hier implizit alles.
     if (!Array.isArray(permissions)) {
-        return true;
+        return false;
     }
+    // Rohe Wildcards werden hier bewusst nicht mehr als Freibrief behandelt.
+    // Der Loader expandiert `*` vor der Laufzeit; alles, was hier mit `*`
+    // ankommt, ist nicht aufgelöst und wird fail-closed abgelehnt.
     if (permissions.includes("*")) {
-        return true;
+        return false;
     }
     if (permissions.includes(permission)) {
         return true;
@@ -165,6 +245,58 @@ function resolveCapabilities(requestedCapabilities = [], grantedPermissions = []
 }
 
 /**
+ * Bildet die deklarierten Manifest-Rechte auf die tatsächlich gewährten
+ * Rechte ab. Die Legacy-Wildcard `*` wird für nicht vertrauenswürdige
+ * Plugins nicht mehr vollständig expandiert: weitreichende Rechte bleiben
+ * gesperrt, bis der Benutzer sie ausdrücklich freigibt.
+ *
+ * @param {string[]} declaredPermissions  Rohe Manifest-Deklaration
+ * @param {{trustLevel?: "core"|"user", approvedPermissions?: string[]}} [options]
+ * @returns {{permissions: string[], withheld: string[], wildcard: boolean, trustLevel: string}}
+ */
+function resolveManifestPermissions(declaredPermissions = [], options = {}) {
+    const trustLevel = options.trustLevel === "core" ? "core" : "user";
+    const approved = new Set(
+        Array.isArray(options.approvedPermissions)
+            ? options.approvedPermissions.filter((permission) =>
+                typeof permission === "string" && CONSENT_REQUIRED_PERMISSIONS.includes(permission))
+            : []
+    );
+
+    const declared = Array.isArray(declaredPermissions) ? declaredPermissions : [];
+    const wildcard = declared.some((permission) =>
+        typeof permission === "string" && permission.trim() === "*");
+    const expanded = expandPermissions(declared);
+
+    if (!wildcard || trustLevel === "core") {
+        return { permissions: expanded, withheld: [], wildcard, trustLevel };
+    }
+
+    // Ausdrücklich deklarierte Einzelrechte bleiben auch dann erhalten, wenn
+    // das Manifest zusätzlich `*` enthält. Nur die aus der Wildcard
+    // abgeleiteten, nicht explizit genannten Rechte werden zurückgehalten.
+    const explicitlyDeclared = new Set(
+        declared.filter((permission) =>
+            typeof permission === "string" &&
+            permission.trim() !== "*" &&
+            CONSENT_REQUIRED_PERMISSIONS.includes(permission.trim()))
+    );
+    const withheld = CONSENT_REQUIRED_PERMISSIONS
+        .filter((permission) =>
+            expanded.includes(permission) &&
+            !approved.has(permission) &&
+            !explicitlyDeclared.has(permission));
+    const withheldSet = new Set(withheld);
+
+    return {
+        permissions: expanded.filter((permission) => !withheldSet.has(permission)),
+        withheld,
+        wildcard,
+        trustLevel
+    };
+}
+
+/**
  * Ermittelt, ob ein Plugin die lokale Plugin-HTTP-Umgebung benötigt.
  *
  * `http-origin` ist laut Dokumentation eine Capability (Basis der Kette).
@@ -233,14 +365,19 @@ function resolveDerivedCapabilities(requestedCapabilities = [], grantedPermissio
     return resolveCapabilities(requestedCapabilities, grantedPermissions);
 }
 
-function isOriginAllowed(grantedCapabilities = [], origin) {
-    if (!origin) {
-        return { allowed: true }; // Kein Origin = keine Einschränkung
+function isOriginAllowed(grantedCapabilities = [], origin, declaredOrigins = []) {
+    // Fail closed: Ein fehlender Origin ist keine pauschale Freigabe. Der
+    // HTTP-Server behandelt lokale/opake Requests separat, bevor er diese
+    // Funktion aufruft.
+    if (!origin || typeof origin !== "string") {
+        return { allowed: false, reason: "Missing origin" };
     }
 
-    // Prüfe jede Capability, ob sie den Origin erlaubt
+    // Prüfe jede Capability, ob sie den Origin erlaubt. Plugin-deklarierte
+    // Origins werden nur zusammen mit einer origin-fähigen Capability
+    // berücksichtigt (CapabilityRegistry entscheidet, welche das ist).
     for (const capId of grantedCapabilities) {
-        const result = CapabilityRegistry.isOriginAllowedForCapability(capId, origin);
+        const result = CapabilityRegistry.isOriginAllowedForCapability(capId, origin, declaredOrigins);
         if (result.allowed) {
             return { allowed: true };
         }
@@ -265,6 +402,11 @@ function hasCapability(grantedCapabilities = [], capabilityId) {
 
 module.exports = {
     VALID_PERMISSIONS,
+    LEGACY_PERMISSION_DECLARATIONS,
+    CONSENT_REQUIRED_PERMISSIONS,
+    resolveManifestPermissions,
+    expandPermissions,
+    getUnsupportedPermissions,
     pluginsPermissions,
     validatePermissions,
     hasPermission,

@@ -1,0 +1,14 @@
+{
+  "id": "nordic-light",
+  "name": "Nordic Light",
+  "version": "1.0.0",
+  "author": "WebRadio",
+  "description": "Helles, minimalistisches Design mit Weiß-, Grau- und Blautönen.",
+  "css": "style.css",
+  "keywords": [
+    "light",
+    "minimalist",
+    "nordic",
+    "blue"
+  ]
+}

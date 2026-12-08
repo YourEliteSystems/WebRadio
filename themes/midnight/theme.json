@@ -1,0 +1,14 @@
+{
+  "id": "midnight",
+  "name": "Midnight",
+  "version": "1.0.0",
+  "author": "WebRadio",
+  "description": "Tiefes Navy mit dezenten violetten und blauen Akzenten.",
+  "css": "style.css",
+  "keywords": [
+    "dark",
+    "navy",
+    "purple",
+    "blue"
+  ]
+}

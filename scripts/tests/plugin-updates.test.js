@@ -179,7 +179,7 @@ function createPluginDir(root, id, manifest) {
   return dir;
 }
 
-function createService({ root, installed, catalog, allowInsecure, trustedKeysOverride, reload }) {
+function createService({ root, installed, catalog, allowInsecure, trustedKeysOverride, reload, onInstalled, consentStore = null }) {
   const pluginsRoot = path.join(root, "plugins");
   const updatesRoot = path.join(root, "plugin-updates");
   fs.mkdirSync(pluginsRoot, { recursive: true });
@@ -189,7 +189,9 @@ function createService({ root, installed, catalog, allowInsecure, trustedKeysOve
     pluginsRoot,
     updatesRoot,
     appVersion: "1.0.7",
-    logger: { info() {}, warn() {}, error() {} }
+    logger: { info() {}, warn() {}, error() {} },
+    // Kein echter userData-Kontext im Test: keine Zustimmungsdatei schreiben.
+    consentStore
   });
   const service = new PluginUpdateService({
     appVersion: "1.0.7",
@@ -203,6 +205,7 @@ function createService({ root, installed, catalog, allowInsecure, trustedKeysOve
     catalogClient: { find: async () => catalog() },
     getInstalledPlugins: () => installed(),
     reloadPlugins: reload || (async () => ({ success: true })),
+    onInstalled,
     logger: { info() {}, warn() {}, error() {} }
   });
   return { service, pluginsRoot, updatesRoot, store, installer };
@@ -272,6 +275,41 @@ async function run() {
     assert.deepStrictEqual(diff.added, ["network"]);
     assert.deepStrictEqual(diff.removed, ["storage"]);
     assert.strictEqual(diff.changed, true);
+  });
+
+  await test("Manifest: explizites http-origin und Wildcard bleiben kompatibel", () => {
+    const legacy = UpdateManifest.validate(baseManifest({ permissions: ["player", "http-origin"] }), { installedManifest });
+    assert.strictEqual(legacy.valid, true, JSON.stringify(legacy.errors));
+
+    const wildcard = UpdateManifest.validate(baseManifest({ permissions: ["*"] }), { installedManifest });
+    assert.strictEqual(wildcard.valid, true, JSON.stringify(wildcard.errors));
+
+    const same = UpdateManifest.diffPermissions(
+      { permissions: ["player", "http-origin"] },
+      { permissions: ["player", "http-origin"] }
+    );
+    assert.deepStrictEqual(same.added, []);
+    assert.deepStrictEqual(same.removed, []);
+
+    const wildcardDiff = UpdateManifest.diffPermissions(
+      { permissions: ["player", "http-origin"] },
+      { permissions: ["*"] }
+    );
+    assert.ok(wildcardDiff.added.includes("storage"), "Wildcard erweitert die effektiven Rechte");
+    assert.strictEqual(wildcardDiff.added.includes("http-origin"), false, "Legacy-Marker ist keine neue Berechtigung");
+  });
+
+  await test("Manifest: ID-Vertrag entspricht Installation und Discovery", () => {
+    const normalized = UpdateManifest.validate(baseManifest({ pluginId: "My_Plugin" }), {
+      installedManifest: { ...installedManifest, id: "My_Plugin" }
+    });
+    assert.strictEqual(normalized.valid, true, JSON.stringify(normalized.errors));
+
+    const reserved = UpdateManifest.validate(baseManifest({ pluginId: "plugins" }), {
+      installedManifest: { ...installedManifest, id: "plugins" }
+    });
+    assert.strictEqual(reserved.valid, false);
+    assert.ok(reserved.errors.some((error) => error.code === "invalid_plugin_id"));
   });
 
   // ── URL-Policy ──
@@ -609,6 +647,59 @@ async function run() {
     assert.ok(fs.existsSync(path.join(pluginDir, "main.js")));
   });
 
+  await test("Installation: erfolgreicher Abschluss meldet Registry-Sync mit Version und Ziel", async () => {
+    const root = tempDir("install-registry-sync");
+    const dir = createPluginDir(path.join(root, "plugins"), "mediahub", { ...installedManifest, update: updateConfig });
+    const installed = [{
+      id: "mediahub", name: "MediaHub", version: "1.0.0", path: dir,
+      manifest: { ...installedManifest, update: updateConfig }
+    }];
+    let notification = null;
+    const { service: local } = createService({
+      root,
+      installed: () => installed,
+      catalog: () => ({ entry: { slug: "mediahub", developerName: "Dev", latestVersion: "1.1.0" }, catalog: { ok: true, entries: [], fetchedAt: Date.now() } }),
+      onInstalled: (event) => { notification = event; }
+    });
+    updateManifestPayload(workingManifest());
+    await local.checkPlugin("mediahub");
+    const result = await local.applyUpdate("mediahub", {});
+    assert.strictEqual(result.ok, true, JSON.stringify(result));
+    assert.ok(notification, "onInstalled muss nach erfolgreicher Installation aufgerufen werden");
+    assert.strictEqual(notification.pluginId, "mediahub");
+    assert.strictEqual(notification.version, "1.1.0");
+    assert.strictEqual(path.resolve(notification.pluginDirectory), path.resolve(dir));
+  });
+
+  await test("Installation: Registry-Sync-Fehler wird gemeldet und nicht als Erfolg ausgegeben", async () => {
+    const root = tempDir("install-registry-failure");
+    const dir = createPluginDir(path.join(root, "plugins"), "mediahub", { ...installedManifest, update: updateConfig });
+    const installed = [{
+      id: "mediahub", name: "MediaHub", version: "1.0.0", path: dir,
+      manifest: { ...installedManifest, update: updateConfig }
+    }];
+    const { service: local } = createService({
+      root,
+      installed: () => installed,
+      catalog: () => ({ entry: { slug: "mediahub", developerName: "Dev", latestVersion: "1.1.0" }, catalog: { ok: true, entries: [], fetchedAt: Date.now() } }),
+      onInstalled: () => { throw new Error("registry unavailable"); }
+    });
+    updateManifestPayload(workingManifest());
+    await local.checkPlugin("mediahub");
+    const result = await local.applyUpdate("mediahub", {});
+    assert.strictEqual(result.ok, false);
+    assert.strictEqual(result.code, "registry_sync_failed");
+    assert.strictEqual(result.installedVersion, "1.1.0");
+    // Die Dateien sind installiert, der Fehler ist im Zustand sichtbar.
+    const stored = local.getState();
+    assert.strictEqual(
+      stored.plugins.find((plugin) => plugin.id === "mediahub").status,
+      "updated_sync_error"
+    );
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, "plugin.json"), "utf8"));
+    assert.strictEqual(manifest.version, "1.1.0");
+  });
+
   await test("Installation: Berechtigungen ohne Bestätigung blockiert", async () => {
     const root = tempDir("install-permissions");
     const dir = createPluginDir(path.join(root, "plugins"), "mediahub", { ...installedManifest, update: updateConfig });
@@ -666,6 +757,53 @@ async function run() {
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, "plugin.json"), "utf8"));
     assert.strictEqual(manifest.version, "1.1.0");
     assert.deepStrictEqual(manifest.permissions, ["network"]);
+  });
+
+  await test("Installation: nur tatsächlich hinzugefügte Rechte werden persistiert", async () => {
+    const root = tempDir("install-consent-scope");
+    const dir = createPluginDir(path.join(root, "plugins"), "mediahub", { ...installedManifest, update: updateConfig });
+    const installed = [{
+      id: "mediahub", name: "MediaHub", version: "1.0.0", path: dir,
+      manifest: { ...installedManifest, update: updateConfig }
+    }];
+    const grants = [];
+    const consentStore = {
+      grantConsent: (pluginId, permissions) => {
+        grants.push({ pluginId, permissions });
+        return { ok: true };
+      }
+    };
+    const { service: local } = createService({
+      root,
+      installed: () => installed,
+      consentStore,
+      catalog: () => ({ entry: { slug: "mediahub", developerName: "Dev", latestVersion: "1.1.0" }, catalog: { ok: true, entries: [], fetchedAt: Date.now() } })
+    });
+    const permissionPackage = packageFor("mediahub", "1.1.0", { permissions: ["network"] });
+    const permissionHash = crypto.createHash("sha256").update(permissionPackage).digest("hex");
+    const permissionServer = await startServer((request, response) => {
+      response.writeHead(200, { "Content-Type": "application/zip" });
+      response.end(permissionPackage);
+    });
+    const manifestWithPermission = sign(baseManifest({
+      permissions: ["network"],
+      release: {
+        downloadUrl: `${permissionServer.origin}/package.zip`,
+        sha256: permissionHash,
+        size: permissionPackage.length,
+        releasedAt: "2026-11-01T10:00:00.000Z"
+      }
+    }));
+    updateManifestPayload(manifestWithPermission);
+    await local.checkPlugin("mediahub");
+    // `player` ist zustimmungsfähig, wird von diesem Update aber nicht
+    // hinzugefügt und darf deshalb nicht vorab gespeichert werden.
+    const result = await local.applyUpdate("mediahub", {
+      approvedPermissions: ["network", "player"]
+    });
+    await permissionServer.close();
+    assert.strictEqual(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual(grants, [{ pluginId: "mediahub", permissions: ["network"] }]);
   });
 
   await test("Installation: entfernte Berechtigungen erfordern keine Bestätigung", async () => {

@@ -1,6 +1,7 @@
 const { createMainWindow } = require("./MainWindow");
 const { createSettingsWindow } = require("./SettingsWindow");
 const SplashWindow = require("./SplashWindow");
+const IpcTrust = require("../ipc/ipcTrust");
 
 class WindowManager {
   constructor(isDev) {
@@ -36,18 +37,44 @@ class WindowManager {
   // Main Window
   // ─────────────────────────────────────────────────────────
 
+  _isWindowDestroyed(window) {
+    if (!window) return true;
+    try {
+      return typeof window.isDestroyed === "function" && window.isDestroyed();
+    } catch {
+      return true;
+    }
+  }
+
+  _bindWindowGone(window, slot, unregister) {
+    const handleGone = () => {
+      try {
+        unregister(window);
+      } finally {
+        // Auch wenn die Trust-Bereinigung fehlschlägt, darf keine zerstörte
+        // Fensterreferenz zurückbleiben – sonst schlägt das nächste Öffnen
+        // oder Fokussieren wieder auf einem toten BrowserWindow fehl.
+        if (this[slot] === window) this[slot] = null;
+      }
+    };
+    window.on("closed", handleGone);
+    window.on("destroyed", handleGone);
+  }
+
   createMainWindow() {
     if (this.mainWindow) {
-      return this.mainWindow;
+      if (!this._isWindowDestroyed(this.mainWindow)) return this.mainWindow;
+      this.mainWindow = null;
     }
 
-    this.mainWindow = createMainWindow(this.isDev);
-
-    this.mainWindow.on("closed", () => {
-      this.mainWindow = null;
+    const window = createMainWindow(this.isDev);
+    this.mainWindow = window;
+    IpcTrust.registerMainWindow(window);
+    this._bindWindowGone(window, "mainWindow", (closedWindow) => {
+      IpcTrust.unregisterMainWindow(closedWindow);
     });
 
-    return this.mainWindow;
+    return window;
   }
 
   // ─────────────────────────────────────────────────────────
@@ -56,17 +83,22 @@ class WindowManager {
 
   openSettings() {
     if (this.settingsWindow) {
-      this.settingsWindow.focus();
-      return this.settingsWindow;
+      if (this._isWindowDestroyed(this.settingsWindow)) {
+        this.settingsWindow = null;
+      } else {
+        this.settingsWindow.focus();
+        return this.settingsWindow;
+      }
     }
 
-    this.settingsWindow = createSettingsWindow(this.isDev);
-
-    this.settingsWindow.on("closed", () => {
-      this.settingsWindow = null;
+    const window = createSettingsWindow(this.isDev);
+    this.settingsWindow = window;
+    IpcTrust.registerSettingsWindow(window);
+    this._bindWindowGone(window, "settingsWindow", (closedWindow) => {
+      IpcTrust.unregisterSettingsWindow(closedWindow);
     });
 
-    return this.settingsWindow;
+    return window;
   }
 
   // ─────────────────────────────────────────────────────────

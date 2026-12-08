@@ -22,12 +22,14 @@ const { registerAllIpc } = require("./ipc/registerIpcHandlers");
 // ─────────────────────────────────────────────
 
 const NavigationManager = require("./navigation/NavigationManager");
+const { CORE_OWNER } = require("./navigation/NavigationRegistry");
 
 // ─────────────────────────────────────────────
 // Plugins
 // ─────────────────────────────────────────────
 
 const PluginManager = require("./plugins/PluginManager");
+const PluginLoader = require("./plugins/PluginLoader");
 const PluginPermissions = require("./plugins/PluginPermissions");
 
 // ─────────────────────────────────────────────
@@ -35,6 +37,7 @@ const PluginPermissions = require("./plugins/PluginPermissions");
 // ─────────────────────────────────────────────
 
 const PackageManager = require("./packages/PackageManager");
+const { PACKAGE_TYPES, resolveRuntimeEnabledAfterPackageAction } = require("./packages/PackageModel");
 
 // ─────────────────────────────────────────────
 // Integrations
@@ -85,7 +88,13 @@ const mediaHubProvider        = require("./player/MediaHubProvider");
 const discordPresenceAdapter = require("./player/DiscordPresenceAdapter");
 const PluginHttpServer       = require("./plugins/PluginHttpServer");
 const PluginWebSessionManager = require("./plugins/PluginWebSessionManager");
+const PluginIsolationManager = require("../plugins/isolation/PluginIsolationManager");
 const PluginUpdateRuntime = require("./plugins/update/PluginUpdateRuntime");
+const { PluginEgressRegistry } = require("../plugins/isolation/PluginEgressRegistry");
+const PluginEgressProxySupervisor = require("../plugins/isolation/PluginEgressProxySupervisor");
+const { PluginEgressBlackhole } = require("../plugins/isolation/PluginEgressBlackhole");
+const { PluginEgressLabRuntime } = require("../plugins/isolation/PluginEgressLabRuntime");
+const { evaluateEgressLabActivation } = require("../plugins/isolation/PluginEgressLabActivation");
 
 const LogManager = require("./diagnostics/logging/LogManager");
 const CrashHandler = require("./diagnostics/CrashHandler");
@@ -106,6 +115,15 @@ class Application {
 
         this._splashManager = null;
         this._splashUnsubscribe = null;
+
+        // Egress Gate. Die Pflicht gilt für jede Plugin-View; die
+        // Labor-Aktivierung entscheidet nur über zusätzliche Testziele.
+        this.egressActivation = null;
+        this.egressRegistry = null;
+        this.egressSupervisor = null;
+        this.egressBlackhole = null;
+        this.egressRuntime = null;
+        this.egressLabEnabled = false;
 
     }
 
@@ -176,6 +194,11 @@ class Application {
         logger.separator();
         logger.info("Starting WebRadio...");
         logger.separator();
+
+        // Egress-Laborprüfung (muss vor anderen Initialisierungen erfolgen)
+        BootupDiagnostics.markStart("egress-lab-check");
+        await this._checkEgressLabEnvironment();
+        BootupDiagnostics.markComplete("egress-lab-check");
 
         BootupDiagnostics.markStart("storage-init");
         await this.initializeStorage();
@@ -265,6 +288,137 @@ class Application {
     }
 
     // ─────────────────────────────────────────
+    // Egress Gate Labor
+    // ─────────────────────────────────────────
+
+    /**
+     * Prüft die Laborumgebung. Die Entscheidung ist unveränderlich und wird
+     * ausschließlich hier getroffen; Registry, Supervisor und ViewHost lesen
+     * nur noch das Ergebnis.
+     */
+    async _checkEgressLabEnvironment() {
+        // Die Entscheidung wird genau einmal getroffen. Ein späterer Aufruf
+        // (auch mit anderen Umgebungsvariablen) darf sie nicht ändern.
+        if (this.egressActivation) return this.egressActivation;
+        const activation = evaluateEgressLabActivation({
+            env: process.env,
+            isPackaged: app.isPackaged,
+            appPath: app.getAppPath(),
+            defaultApp: process.defaultApp === true
+        });
+        this.egressActivation = activation;
+        this.egressLabEnabled = activation.allowed === true;
+
+        if (!activation.allowed) {
+            logger.info(`Egress-Labor nicht aktiviert (${activation.code})`);
+            return activation;
+        }
+        logger.info("Egress-Labor aktiviert (Development-Checkout mit expliziter Bestätigung)");
+        return activation;
+    }
+
+    /**
+     * Startet das Egress-Labor: ausschließlich Test-Plugin, echter Proxy,
+     * sichtbarer Fortschritt und fail-closed bei jedem Fehler.
+     */
+    async _initializeEgressLab() {
+        if (!this.egressLabEnabled || !this.egressActivation?.allowed) {
+            return;
+        }
+
+        this.egressBlackhole = new PluginEgressBlackhole({ logger });
+        this.egressSupervisor = new PluginEgressProxySupervisor(null);
+        this.egressRegistry = new PluginEgressRegistry({
+            enabled: true,
+            labMode: true,
+            supervisor: this.egressSupervisor,
+            logger
+        });
+        this.egressSupervisor.setRegistry(this.egressRegistry);
+        this.egressRuntime = new PluginEgressLabRuntime({
+            activation: this.egressActivation,
+            registry: this.egressRegistry,
+            supervisor: this.egressSupervisor,
+            blackhole: this.egressBlackhole,
+            pluginHttpServer: PluginHttpServer,
+            isolationManager: PluginIsolationManager,
+            pluginManager: PluginManager,
+            windowManager: this.windowManager,
+            bootup: BootupDiagnostics,
+            logger,
+            appModule: app
+        });
+
+        try {
+            // Eine gemeinsame Sequenz für Application und Harness: Blackhole
+            // und Proxy vor PluginHttpServer und Plugin-Views, danach nur das
+            // Fixture-Plugin, Assets und Sicherheitstests.
+            await this.egressRuntime.startFull();
+            // Phase 2: WebSessions im Labor an dasselbe Egress-Gate binden.
+            // Außerhalb des Labors bleibt der bestehende Pfad unverändert.
+            PluginWebSessionManager.configureEgress({
+                registry: this.egressRegistry,
+                labTargetOrigins: this.egressRuntime.targetOrigins
+            });
+            PluginIsolationManager.attachWindow(this.windowManager);
+            logger.info("Egress-Labor vollständig bereit");
+        } catch (error) {
+            logger.error(`Egress-Labor konnte nicht gestartet werden: ${error.message}`);
+            try { await this.egressRuntime.shutdown(); } catch { /* best effort */ }
+            // Der Asset-Server wurde in diesem Zweig gestartet; bei einem
+            // Fehler darf kein Listener zurückbleiben.
+            try { await PluginHttpServer.stop(); } catch { /* best effort */ }
+            this.egressRuntime = null;
+            throw error;
+        }
+    }
+
+    /**
+     * Startet die verbindliche Egress-Grenze für den Normalbetrieb.
+     * Blackhole und Registry sind vor der ersten Plugin-View bereit; jede
+     * View erhält anschließend ihr eigenes, authentifiziertes Profil.
+     * Schlägt der Start fehl, wird kein direkter Pfad als Ersatz geöffnet.
+     */
+    async _initializeEgressGate() {
+        if (this.egressRegistry) return this.egressRegistry;
+        const blackhole = new PluginEgressBlackhole({ logger });
+        const started = await blackhole.start();
+        const supervisor = new PluginEgressProxySupervisor(null);
+        const registry = new PluginEgressRegistry({
+            enabled: true,
+            labMode: false,
+            supervisor,
+            blackholePort: started.port,
+            logger
+        });
+        supervisor.setRegistry(registry);
+        this.egressBlackhole = blackhole;
+        this.egressSupervisor = supervisor;
+        this.egressRegistry = registry;
+        PluginWebSessionManager.configureEgress({ registry });
+        logger.info("Egress-Gate aktiv: Plugin-Views und WebSessions sind proxygebunden.");
+        return registry;
+    }
+
+    async _shutdownEgress() {
+        const runtime = this.egressRuntime;
+        this.egressRuntime = null;
+        if (runtime) {
+            try { await runtime.shutdown(); } catch (error) {
+                logger.warn(`Egress-Runtime-Shutdown fehlgeschlagen: ${error.message}`);
+            }
+        } else {
+            try { await this.egressSupervisor?.shutdown?.(); } catch { /* best effort */ }
+            try { await this.egressRegistry?.shutdown?.(); } catch { /* best effort */ }
+            try { await this.egressBlackhole?.stop?.(); } catch { /* best effort */ }
+        }
+        this.egressRegistry = null;
+        this.egressSupervisor = null;
+        this.egressBlackhole = null;
+        PluginWebSessionManager.disableEgress();
+    }
+
+    // ─────────────────────────────────────────
     // Splash Screen
     // ─────────────────────────────────────────
 
@@ -327,6 +481,12 @@ class Application {
         // Vorzeitiges Beenden: Splash-Ressourcen unabhaengig vom
         // Initialisierungsstand freigeben.
         this._disposeSplash();
+
+        // Ein fehlgeschlagener Laborstart darf keinen Proxy oder Blackhole
+        // zurücklassen, auch wenn initialized nie gesetzt wurde.
+        if (this.egressRuntime || this.egressRegistry || this.egressSupervisor || this.egressBlackhole) {
+            await this._shutdownEgress();
+        }
 
         if (!this.initialized) {
             return;
@@ -400,46 +560,110 @@ class Application {
 
         logger.info("Initialisiere Plugins...");
 
-        // 1) PluginManager initialisieren (entdeckt und lädt Plugins)
-        await PluginManager.initialize();
+        // Im Labor wird der normale Plugin-Bestand weder entdeckt noch
+        // gestartet. Der Runtime lädt ausschließlich das Fixture-Plugin.
+        if (this.egressLabEnabled) {
+            await this._initializeEgressLab();
+            BootupDiagnostics.markComplete("plugins-init");
+            return;
+        }
 
-        // 2) PluginHttpServer starten (Loopback + dynamischer Port).
-        //    Er dient allen Plugins, die die Plugin-HTTP-Umgebung benötigen
-        //    (`http-origin` als Capability oder als deklarierte Permission).
+        // Egress-Grenze vor der ersten Plugin-View aufbauen. Ein Fehler wird
+        // protokolliert; die View-Erzeugung bleibt dann fail-closed, statt
+        // einen direkten Netzwerkpfad zu öffnen.
+        try {
+            await this._initializeEgressGate();
+        } catch (error) {
+            logger.error(`Egress-Gate konnte nicht gestartet werden: ${error.message}`);
+        }
+
+        // Isolationsschicht vor dem ersten Plugin-Start konfigurieren. Sie
+        // erzeugt pro Renderer-Plugin eine eigene WebContentsView und startet
+        // Main-Plugins ausschließlich im Utility-Prozess.
+        PluginIsolationManager.initialize({
+            windowManager: this.windowManager,
+            pluginManager: PluginManager,
+            egressRegistry: this.egressRegistry,
+            egressSupervisor: this.egressSupervisor
+        });
+
+        // 1) Package-Status vor dem ersten Plugin-Start anwenden. Die Registry
+        // ist für package-verwaltete Plugins maßgeblich; plugins.json bleibt
+        // für manuell abgelegte Legacy-Plugins der Fallback.
+        const overrides = new Map();
+        let registryCorrupt = false;
+        try {
+            const registry = PackageManager.registry();
+            for (const pkg of PackageManager.listByType(PACKAGE_TYPES.plugin)) {
+                if (pkg && typeof pkg.id === "string") {
+                    overrides.set(pkg.id, pkg.enabled !== false);
+                }
+            }
+            registryCorrupt = Boolean(registry && typeof registry.isCorrupt === "function" && registry.isCorrupt());
+        } catch (err) {
+            // An unreadable package state is never a reason to fall back to
+            // legacy activation; treat it as corrupt and fail closed below.
+            registryCorrupt = true;
+            logger.warn(`Package-Status konnte vor dem Plugin-Start nicht geladen werden: ${err.message}`);
+        }
+
+        if (registryCorrupt) {
+            // This flag is independent of the override map, so a discovery
+            // exception cannot accidentally re-enable legacy plugins.
+            PluginManager.setFailSafeMode(true);
+            logger.warn("Package-Registry ist beschädigt: Plugins werden in diesem Start fail-safe deaktiviert.");
+            try {
+                for (const plugin of PluginLoader.discoverPlugins()) {
+                    const id = plugin.manifest?.id || plugin.id;
+                    if (typeof id === "string" && id.length > 0) {
+                        overrides.set(id, false);
+                    }
+                }
+            } catch (err) {
+                logger.warn(`Plugin-Discovery für Fail-Safe fehlgeschlagen: ${err.message}`);
+            }
+        }
+
+        // Set overrides unconditionally: even if discovery failed, the map
+        // (possibly empty) must not leave the legacy fallback in control.
+        PluginManager.setEnabledOverrides(overrides);
+
+        // 2) PluginHttpServer vor dem Plugin-Start hochfahren. Der Main-Plugin-
+        //    Handshake ermittelt seine Asset-Basis beim Start; ohne laufenden
+        //    Server wäre sie dauerhaft null. Die Registrierung erfolgt in
+        //    PluginManager.loadPlugins() jeweils vor dem Runtime-Start.
         await PluginHttpServer.start();
 
-        // 3) Plugins, die die Plugin-HTTP-Umgebung nutzen, beim HTTP-Server
-        //    registrieren. Die Entscheidung basiert ausschließlich auf dem
-        //    Manifest (Capabilities/Permissions) – keine Plugin-Sonderfälle.
-        //    Die Capability-Kette wird dabei als aufeinander aufbauende
-        //    Abhängigkeitskette aufgelöst.
+        // 3) PluginManager initialisieren (entdeckt und lädt Plugins)
+        await PluginManager.initialize();
+        await PluginManager.awaitReady();
+
+        // 4) HTTP-Registrierungen mit dem tatsächlichen Plugin-Status
+        //    abgleichen. Die Registrierung ist nicht länger ein einmaliger
+        //    Boot-Schritt: PluginManager aktualisiert sie bei Toggle, Rescan,
+        //    Installation, Update und Entfernen. Die Entscheidung basiert
+        //    ausschließlich auf Manifest/Capabilities – keine Sonderfälle.
+        PluginManager.syncHttpRegistrations();
+
+        // 3b) Views erst nach dem HTTP-Serverstart erzeugen: Die Renderer-URL
+        //     enthält den serverseitig vergebenen Token.
+        PluginIsolationManager.attachWindow(this.windowManager);
+        PluginIsolationManager.syncViews([...PluginManager.plugins.values()]);
+
         for (const [id, plugin] of PluginManager.plugins) {
             const manifest = plugin.manifest || plugin;
-
-            if (!PluginPermissions.usesPluginHttpEnvironment(manifest)) {
-                continue;
-            }
-
-            // Capabilities aus Manifest extrahieren und validieren
-            const requestedCapabilities = manifest.capabilities || [];
-            const permissions = manifest.permissions || [];
+            if (!PluginPermissions.usesPluginHttpEnvironment(manifest)) continue;
             const capabilityValidation = PluginPermissions.validateCapabilities(
-                requestedCapabilities,
-                permissions
+                manifest.capabilities || [],
+                manifest.permissions || []
             );
-
-            // Nur gewährte Capabilities registrieren
-            const grantedCapabilities = capabilityValidation.granted;
-
-            logger.info(`Plugin ${id}: Capabilities gewährt: ${grantedCapabilities.join(", ")}`);
+            logger.info(`Plugin ${id}: Capabilities gewährt: ${capabilityValidation.granted.join(", ")}`);
             if (capabilityValidation.denied.length > 0) {
                 const details = capabilityValidation.denied
                     .map((capId) => `${capId} (${capabilityValidation.reasons?.[capId] || "denied"})`)
                     .join(", ");
                 logger.warn(`Plugin ${id}: Capabilities abgelehnt: ${details}`);
             }
-
-            PluginHttpServer.servePlugin(id, plugin.path, grantedCapabilities);
         }
 
         BootupDiagnostics.markComplete("plugins-init");
@@ -448,6 +672,12 @@ class Application {
     }
 
     async initializePluginUpdates() {
+        // Im Labor läuft kein normaler Plugin-Bestand und damit auch kein
+        // Plugin-Update-Dienst.
+        if (this.egressLabEnabled) {
+            logger.info("Plugin-Updates im Egress-Labor übersprungen");
+            return;
+        }
         // Der Update-Dienst benötigt den geladenen PluginManager (installierte
         // Manifeste, Aktivierungsstatus) und startet ausschließlich die
         // automatische *Suche* – niemals eine automatische Installation.
@@ -459,23 +689,115 @@ class Application {
         // Plugin-Verzeichnisse mehr verändern, während sie entladen werden.
         PluginUpdateRuntime.shutdown();
 
+        // Egress Gate im Laborbetrieb zuerst stoppen. Die Runtime blockiert
+        // alle Profile und beendet Proxy und Blackhole.
+        if (this.egressLabEnabled || this.egressRuntime) {
+            await this._shutdownEgress();
+            logger.info("Egress Gate heruntergefahren");
+        }
+
         // PluginHttpServer stoppt zuerst – damit Renderer-Skripte nicht mehr
         // verfügbar sind, bevor Plugins selbst beendet werden.
         await PluginHttpServer.stop();
 
         await PluginManager.shutdown();
+        PluginIsolationManager.shutdown();
         PluginWebSessionManager.shutdown();
 
         logger.info("Plugins heruntergefahren");
+    }
+
+    /**
+     * Überträgt den deaktivierten Theme-Bestand als reine Ausschlussliste an
+     * die Runtime. Die Theme-Discovery liest weiterhin keine install.json.
+     * @returns {boolean} true, wenn sich die Ausschlussliste geändert hat
+     */
+    syncDisabledThemes() {
+        try {
+            const disabled = PackageManager.list()
+                .filter((pkg) => pkg && pkg.type === PACKAGE_TYPES.theme && pkg.enabled === false)
+                .map((pkg) => pkg.id);
+            return ThemeManager.setDisabledThemes(disabled);
+        } catch (err) {
+            logger.warn(`Deaktivierte Themes konnten nicht synchronisiert werden: ${err.message}`);
+            return false;
+        }
+    }
+
+    /**
+     * Synchronisiert die Runtime nach Änderungen der Installationsverwaltung.
+     * Installation bleibt getrennt: der Callback stößt ausschließlich den
+     * regulären Rescan der zuständigen Runtime an und enthält keine Paketlogik.
+     */
+    syncPackageRuntime(pkg, action) {
+        if (!pkg || typeof pkg.id !== "string" || pkg.id.length === 0) {
+            return;
+        }
+
+        try {
+            if (pkg.type === PACKAGE_TYPES.plugin) {
+                if (action === "removed") {
+                    PluginManager.deleteEnabledOverride(pkg.id);
+                } else {
+                    PluginManager.setEnabledOverride(
+                        pkg.id,
+                        resolveRuntimeEnabledAfterPackageAction(pkg, action)
+                    );
+                }
+                if (PluginManager.isInitialized()) {
+                    // An update is already handled by reloadPlugins(): the
+                    // fingerprint changed, so the runtime restarts the plugin.
+                    // An explicit toggle here would incorrectly disable it.
+                    if (action === "installed") {
+                        PluginManager.togglePlugin(pkg.id, pkg.enabled !== false);
+                    } else if (action === "enabled") {
+                        PluginManager.togglePlugin(pkg.id, true);
+                    } else if (action === "disabled" || action === "removed") {
+                        PluginManager.togglePlugin(pkg.id, false);
+                    }
+                    PluginManager.reloadPlugins();
+                }
+            } else if (pkg.type === PACKAGE_TYPES.theme) {
+                const disabledChanged = this.syncDisabledThemes();
+                if (ThemeManager.isInitialized() && !disabledChanged) {
+                    ThemeManager.reloadThemes();
+                }
+            }
+        } catch (err) {
+            logger.warn(
+                `Runtime-Sync nach Package-${action} fehlgeschlagen (${pkg.id}): ${err.message}`
+            );
+        }
     }
 
     async initializePackages() {
         logger.info("Initialisiere Package-Manager...");
 
         PackageManager.initialize();
-        PackageManager.setInstallBaseDir(
-            PackageManager.getInstallBaseDir()
-        );
+        const configuredInstallBase = StorageManager.getActivePackageInstallBaseDir();
+        const defaultInstallBase = PackageManager.getInstallBaseDir();
+        try {
+            PackageManager.setInstallBaseDir(
+                configuredInstallBase || defaultInstallBase,
+                { persist: false }
+            );
+        } catch (err) {
+            // A persisted base may have been deleted, replaced by a junction or
+            // become inaccessible. Do not brick startup: fall back to the
+            // managed default and keep the invalid base out of the active slot.
+            logger.warn(`Konfigurierte Installationsbasis unbrauchbar (${configuredInstallBase}): ${err.message}`);
+            PackageManager.setInstallBaseDir(defaultInstallBase, { persist: false });
+        }
+
+        PackageManager.setRuntimeCallbacks({
+            onPackageInstalled: (pkg) => this.syncPackageRuntime(pkg, "installed"),
+            onPackageUpdated: (pkg) => this.syncPackageRuntime(pkg, "updated"),
+            onPackageRemoved: (pkg) => this.syncPackageRuntime(pkg, "removed"),
+            onPackageEnabled: (pkg) => this.syncPackageRuntime(pkg, "enabled"),
+            onPackageDisabled: (pkg) => this.syncPackageRuntime(pkg, "disabled")
+        });
+
+        this.syncDisabledThemes();
 
         logger.info("Package-Manager initialisiert");
     }
@@ -486,6 +808,14 @@ class Application {
     }
 
     async initializeIntegrations() {
+
+        // Im Labor dürfen keine normalen Integrations-/Main-Plugins starten.
+        // IntegrationManager.start würde sonst z. B. das YouTube-Main-Plugin
+        // fork en – außerhalb der Fixture-Allowlist.
+        if (this.egressLabEnabled) {
+            logger.info("Integrationen im Egress-Labor übersprungen");
+            return;
+        }
 
         IntegrationManager.initialize();
 
@@ -624,7 +954,7 @@ class Application {
             icon: "radio",
             route: "home",
             order: 10
-        }, null); // null = Core-Owner
+        }, CORE_OWNER); // unforgeable in-process core ownership
     }
 
     async shutdownNavigation() {
@@ -633,6 +963,29 @@ class Application {
 
     async initializeThemes() {
         ThemeManager.initialize();
+
+        // Boot-Normalisierung: Eine entfernte, deaktivierte oder defekte
+        // Theme-ID darf nicht in settings.json stehen bleiben. Das läuft nach
+        // der Plugin-Initialisierung, damit onThemeChange-Hooks bereits
+        // registriert sind. Genau ein themechange wird ausgelöst; der
+        // themes:changed-Listener in themeHandlers broadcastet den effektiven
+        // CSS-Pfad an den Renderer.
+        const normalized = ThemeManager.normalizeActiveTheme();
+        if (normalized.themeId) {
+            try {
+                require("./eventBus").emit("themes:changed", {
+                    success: true,
+                    added: [],
+                    removed: [],
+                    changed: [normalized.themeId],
+                    unchanged: [],
+                    disabled: [],
+                    errors: []
+                });
+            } catch (err) {
+                logger.warn(`Theme-Boot-Broadcast fehlgeschlagen: ${err.message}`);
+            }
+        }
     }
 
     async shutdownWindow() {

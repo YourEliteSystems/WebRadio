@@ -98,7 +98,15 @@ Bridges the MediaHub YouTube IFrame player in the renderer through `player:comma
 
 ## Plugin providers
 
-Registered through `context.player.registerProvider(spec)` (requires the `player` permission) or through the `player:registerProvider` IPC channel.
+Registered through `context.player.registerProvider(spec)` (requires the `player` permission). Each plugin provider is bound to `plugin:<pluginId>` ownership:
+
+- a plugin may register, update and unregister its own provider;
+- a plugin cannot overwrite the provider of another plugin;
+- core providers (`radio`, `mediahub`) cannot be overwritten by plugins;
+- replacing the active provider stops it before the new implementation is installed;
+- plugin unload removes its remaining providers through the PluginAPI dispose path.
+
+The `player:registerProvider`, `player:unregisterProvider` and `player:setActiveProvider` IPC channels are settings-only and independently enforced by the main process. Plugin renderer scripts in the main window cannot mutate the provider registry through `window.playerAPI`; main-process plugins use `context.player` with their owner-bound API.
 
 ---
 
@@ -106,8 +114,8 @@ Registered through `context.player.registerProvider(spec)` (requires the `player
 
 | Method | Description |
 | ------ | ----------- |
-| `registerProvider(id, provider)` | Registers a provider; returns `{ unregister() }` |
-| `unregisterProvider(id)` | Stops the provider if it is active and removes it |
+| `registerProvider(id, provider, { owner })` | Registers/updates a provider for an owner; returns `{ unregister() }`; core ownership is protected |
+| `unregisterProvider(id, { owner })` | Stops the provider if active and removes it if the owner matches |
 | `setActiveProvider(id)` | Stops the previous provider, resets the state and applies the new provider's metadata and capabilities |
 | `getActiveProvider()` | Returns the active provider or `null` |
 | `play(...args)` | Delegates to the active provider |
@@ -134,8 +142,8 @@ Registered through `context.player.registerProvider(spec)` (requires the `player
 | `getCapabilities()` / `getMediaCapabilities()` | `player:getCapabilities`, `player:getMediaCapabilities` |
 | `subscribe(cb)` / `onStateChanged(cb)` | `player:stateChanged` (push) |
 | `onCommand(cb)` | `player:command` (push) |
-| `reportProviderState(id, state)` | `player:reportProviderState` |
-| `setActiveProvider(id)` | `player:setActiveProvider` |
+| `reportProviderState(id, state)` | `player:reportProviderState` (main window, core-owned providers only; accepts `state`, `position`, `duration`, `error` — never title/source/metadata) |
+| `setActiveProvider(id)` | `player:setActiveProvider` (settings only) |
 
 `subscribe()` returns an unsubscribe function and must be called once on mount; `onStateChanged()` is the alias without the initial state fetch.
 
@@ -172,7 +180,7 @@ Electron has no dedicated cross-platform main-process media-session API. `naviga
 
 ## Plugin media-controls API
 
-For the planned `v1.0.7-beta.3` plugin integration, plugins that need read-only media state and requested playback controls must declare both the `media-control` permission and the `media-controls` capability. The optional API is exposed as `context.mediaControls`. Its state projection omits the stream URL; callbacks receive an initial snapshot and subsequent changes:
+For the planned `v1.0.8-rc.1` plugin integration, plugins that need read-only media state and requested playback controls must declare both the `media-control` permission and the `media-controls` capability. The optional API is exposed as `context.mediaControls`. Its state projection omits the stream URL; callbacks receive an initial snapshot and subsequent changes:
 
 ```json
 {
@@ -200,8 +208,8 @@ Missing either grant throws a permission error. Unsupported actions and invalid 
 | `player:getState` | renderer → main | Read the state |
 | `player:play` / `pause` / `stop` / `toggle` | renderer → main | Controls (no arguments) |
 | `player:setVolume` / `getVolume` / `setMuted` / `toggleMute` / `getCapabilities` | renderer → main | Volume, mute, capabilities |
-| `player:registerProvider` / `unregisterProvider` / `setActiveProvider` | renderer → main | Provider registry (`registerProvider(id, provider)`) |
-| `player:reportProviderState` | renderer → main | Renderer-side providers report their state |
+| `player:registerProvider` / `unregisterProvider` / `setActiveProvider` | settings renderer → main | Provider registry (`registerProvider(id, provider)`); not exposed to plugin scripts in the main renderer |
+| `player:reportProviderState` | renderer → main | Core renderer providers report transport state; plugin providers use the owner-bound main API |
 | `player:getMediaCapabilities` | renderer → main | Query active provider media-action support (main-window sender required) |
 | `player:stateChanged` | main → renderer | State push |
 | `player:command` | main → renderer | Generic player commands (e.g. MediaHub) |
@@ -238,7 +246,7 @@ Missing either grant throws a permission error. Unsupported actions and invalid 
 
 ✔ A provider must never start playback from a state event it caused itself.
 
-✔ Renderer-side providers must report their state via `reportProviderState()`.
+✔ Core renderer providers (MediaHub) report transport state via `reportProviderState()`; plugin providers report through their owner-bound `context.player` API via the broker. The renderer channel is not a plugin-provider registration or metadata channel. Each renderer plugin has its own sandboxed context and cannot submit state for another plugin or the core provider; provider ownership is checked in `PlayerManager`.
 
 ---
 

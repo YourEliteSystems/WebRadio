@@ -14,6 +14,7 @@ const registerMediaHubHandlers     = require("./mediaHubHandlers");
 const registerCredentialHandlers   = require("./credentialHandlers");
 const registerPlayerHandlers       = require("./playerHandlers");
 const registerPluginHttpHandlers   = require("./pluginHttpHandlers");
+const registerPluginHostHandlers   = require("./pluginHostHandlers");
 const registerPackageHandlers      = require("./packageHandlers");
 const registerLocalizationHandlers = require("./localizationHandlers");
 const registerPluginUpdateHandlers = require("./pluginUpdateHandlers");
@@ -33,6 +34,7 @@ function registerAllIpc(window) {
   registerCredentialHandlers();
   registerPlayerHandlers(window);
   registerPluginHttpHandlers();
+  registerPluginHostHandlers();
   registerPackageHandlers();
   registerLocalizationHandlers();
   registerPluginUpdateHandlers();

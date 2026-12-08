@@ -127,7 +127,7 @@ A typical update workflow consists of:
 
 ---
 
-# Update Channels & Persistenz (1.0.7-alpha.5)
+# Update Channels & Persistenz (1.0.8-rc.1)
 
 WebRadio unterstützt drei offizielle Update-Kanäle:
 
@@ -151,7 +151,7 @@ Die gültigen IDs stammen ausschließlich aus der Core-Implementierung (`UpdateS
 
 * **Speicherort:** Gespeichert im Electron-Main-Prozess in `settings.json` im `userData`-Bereich über das `SettingsManager` / `StorageManager`-System (Schlüssel: `updateChannel` bzw. `updates.channel`).
 * **Sicherheit:** Der Renderer-Prozess besitzt keinen direkten Dateisystemzugriff. Änderungen werden ausschließlich über validierte IPC-Kanäle abgewickelt.
-* **Erster Start (Default):** Ist keine Einstellung vorhanden, greift die automatische Versions-Erkennung (`detectChannelFromVersion()`). Bei Standard-Builds ist der Standardkanal `stable`; Pre-Release-Builds verwenden den Kanal ihrer eigenen Version (z. B. `1.0.7-alpha.5` → `alpha`).
+* **Erster Start (Default):** Ist keine Einstellung vorhanden, greift die automatische Versions-Erkennung (`detectChannelFromVersion()`). Bei Standard-Builds ist der Standardkanal `stable`; Pre-Release-Builds verwenden den Kanal ihrer eigenen Version (z. B. `1.0.8-rc.1` → `alpha`).
 * **Ungültige Einstellungen:** Wurde ein ungültiger Wert in der Konfiguration hinterlegt, fällt das System sicher auf den Standardkanal zurück, ohne andere Benutzereinstellungen zu überschreiben oder zu löschen. Es entsteht keine ungültige Updater-Konfiguration.
 * **Neustart-Sicherheit:** Ein vom Benutzer explizit ausgewählter Kanal (z. B. `alpha`) bleibt über jeden Anwendungsneustart hinweg garantiert erhalten.
 * **Channel-Wechsel:** Der Wechsel über die UI speichert die Wahl unmittelbar und rekonfiguriert den AutoUpdater zur Laufzeit. Die laufende Radio- oder MediaHub-Wiedergabe wird zu keinem Zeitpunkt unterbrochen. Für die Wirksamkeit des Kanals ist **kein Neustart** erforderlich – der Kanal gilt sofort für manuelle und automatische Update-Prüfungen.
@@ -175,20 +175,25 @@ Der Renderer erhält damit immer den tatsächlich aktiven Channel – unabhängi
 
 ### Update-API (IPC/Preload)
 
-Verfügbar über `window.updatesAPI` und identisch über `window.updateAPI`:
+Im Main-Renderer ist `window.updatesAPI` / `window.updateAPI` **read-only**: Lesen und Events sind verfügbar, mutierende Operationen nicht. Das Settings-Fenster erhält zusätzlich die Mutatoren. Die Main-IPC prüft den Sender unabhängig von dieser Preload-Grenze.
 
-| Methode | Zweck |
-| ------- | ----- |
-| `getChannel()` | aktiver Update-Channel |
-| `getStoredChannel()` | dauerhaft gespeicherter Channel (`null`, wenn keiner gespeichert ist) |
-| `setChannel(channel)` | Channel validieren, speichern und aktivieren |
-| `getChannelMetadata()` | Metadaten (Label, Farbe, Icon) eines Channels |
-| `getAllChannelMetadata()` | Metadaten aller Channels (inkl. Anzeigereihenfolge) |
-| `getCurrentVersion()` | Version, `isPrerelease`, `channel` (aktiv) und `versionChannel` (installierte Build) |
-| `onChannelChanged()` | Ereignis nach erfolgreichem Channel-Wechsel |
+| Methode | Main-Renderer | Settings-Fenster | Zweck |
+| ------- | ------------- | ---------------- | ----- |
+| `getChannel()` | ja | ja | aktiver Update-Channel |
+| `getStoredChannel()` | ja | ja | dauerhaft gespeicherter Channel (`null`, wenn keiner gespeichert ist) |
+| `setChannel(channel)` | nein | ja | Channel validieren, speichern und aktivieren |
+| `getChannelMetadata()` | ja | ja | Metadaten (Label, Farbe, Icon) eines Channels |
+| `getAllChannelMetadata()` | ja | ja | Metadaten aller Channels (inkl. Anzeigereihenfolge) |
+| `getCurrentVersion()` | ja | ja | Version, `isPrerelease`, `channel` (aktiv) und `versionChannel` (installierte Build) |
+| `onChannelChanged()` | ja | ja | Ereignis nach erfolgreichem Channel-Wechsel |
+| `check()`, `download()`, `install()`, `setAutoCheck()`, `dismissLater()`, `markNotified()` | nein | ja | privilegierte Update-Operationen |
+
+Die Legacy-Aliase `window.updaterAPI.check`/`install` folgen derselben Grenze; im Main-Renderer bleiben nur `getVersion()` und `onUpdateAvailable()`.
 
 **Sicherheitsgrenzen:**
 
+* App-Update-Mutatoren und Channel-Wechsel sind ausschließlich für das registrierte Settings-`webContents` freigegeben; die Main-IPC lehnt jeden anderen Sender mit `UPDATER_PERMISSION_DENIED` ab.
+* Das Settings-Fenster blockiert Navigation zu anderen Dokumenten und `window.open`; die Sender-ID kann nicht auf ein neu geladenes Dokument übergehen.
 * Channel-Validierung ausschließlich im Main-Prozess; der Renderer kann lediglich eine der drei kanonischen IDs übergeben.
 * Kein Dateisystemzugriff und keine Node.js-Core-Module im Renderer.
 * Es werden keine Manager-Instanzen und keine Konfigurationspfade exponiert; Renderer-Parameter können keine Pfade bestimmen.

@@ -11,10 +11,35 @@ const logger = LogManager.getLogger("StreamManager");
 // SIGTERM → Timeout → SIGKILL. Der Eskalationszeitraum bleibt unverändert.
 const KILL_TIMEOUT_MS = 5000;
 
-// Jedes URI-Schema mit "://" (http, https, icy, rtmp, …) ist erlaubt.
-// Leer, undefined oder Garbage werden abgelehnt – es wird bewusst KEINE
-// künstliche Default-URL erfunden.
+// Nur die tatsächlich vom Radio-Stack benötigten Schemata. FFmpeg erhält die
+// URL direkt; `file:`, `data:`, `rtmp:` oder beliebige Custom-Schemata würden
+// lokale Dateien bzw. unerwartete Protokolle in den Main-Prozess ziehen.
+// ICY wird von vielen Radiostreams als `icy://` deklariert und von FFmpeg
+// zusammen mit `-icy 1` verarbeitet.
+const SUPPORTED_STREAM_PROTOCOLS = Object.freeze(new Set(["http:", "https:", "icy:"]));
 const URI_REGEX = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
+
+function parseStreamUrl(value) {
+  if (typeof value !== "string") return null;
+  const clean = value.trim();
+  if (clean.length === 0 || !URI_REGEX.test(clean)) return null;
+  for (let index = 0; index < clean.length; index += 1) {
+    const code = clean.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return null;
+  }
+  try {
+    const parsed = new URL(clean);
+    if (!SUPPORTED_STREAM_PROTOCOLS.has(parsed.protocol)) return null;
+    if (!parsed.hostname) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function isSupportedStreamUrl(value) {
+  return Boolean(parseStreamUrl(value));
+}
 
 function isKillMessage(message) {
   return typeof message === "string" &&
@@ -98,15 +123,23 @@ class StreamManager {
   async start(url, station = null) {
     const cleanUrl = typeof url === "string" ? url.trim() : "";
 
-    if (!URI_REGEX.test(cleanUrl)) {
+    if (!isSupportedStreamUrl(cleanUrl)) {
       // Kein FFmpeg-Start ohne belastbare Quelle – aber mit vollständiger
-      // Diagnose, damit der Auslöser im Log nachvollziehbar bleibt.
+      // Diagnose, damit der Auslöser im Log nachvollziehbar bleibt. Eine
+      // syntaktisch gültige, aber nicht unterstützte URL (z. B. file://)
+      // erhält einen eigenen Fehlercode.
+      const unsupported = URI_REGEX.test(cleanUrl);
       logger.warn(
         `StreamManager.start() ohne gültige Stream-URL abgebrochen. ${this._buildDiagnostics("start")}`
       );
       return {
         success: false,
-        error: { code: "MISSING_URL", message: "start() ohne gültige Stream-URL aufgerufen" }
+        error: {
+          code: unsupported ? "UNSUPPORTED_PROTOCOL" : "MISSING_URL",
+          message: unsupported
+            ? "Stream-URL verwendet kein unterstütztes Protokoll (http, https, icy)"
+            : "start() ohne gültige Stream-URL aufgerufen"
+        }
       };
     }
 
@@ -442,3 +475,5 @@ class StreamManager {
 const streamManagerInstance = new StreamManager();
 module.exports = streamManagerInstance;
 module.exports.StreamManager = StreamManager;
+module.exports.SUPPORTED_STREAM_PROTOCOLS = SUPPORTED_STREAM_PROTOCOLS;
+module.exports.isSupportedStreamUrl = isSupportedStreamUrl;

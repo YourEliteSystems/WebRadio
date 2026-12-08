@@ -27,6 +27,7 @@ const PluginsSettings = () => {
   const [busyId, setBusyId] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [security, setSecurity] = useState({});
 
   const updatesApi = typeof window !== 'undefined' ? window.pluginUpdatesAPI : null;
 
@@ -40,6 +41,14 @@ const PluginsSettings = () => {
       setLoading(true);
       const list = await window.api.getPlugins();
       setPlugins(list);
+      if (window.api?.getPluginSecurity) {
+        try {
+          const rows = await window.api.getPluginSecurity();
+          setSecurity(Object.fromEntries((rows || []).map((row) => [row.id, row])));
+        } catch (securityError) {
+          console.error('Failed to load plugin security state:', securityError);
+        }
+      }
     } catch (err) {
       console.error('Failed to load plugins:', err);
     } finally {
@@ -98,6 +107,23 @@ const PluginsSettings = () => {
       console.error('Failed to reload plugins:', err);
     } finally {
       setReloading(false);
+    }
+  };
+
+  const grantWithheldPermissions = async (pluginId) => {
+    const withheld = security[pluginId]?.withheldPermissions || [];
+    if (withheld.length === 0 || !window.api?.grantPluginPermissions) return;
+    try {
+      setBusyId(pluginId);
+      const result = await window.api.grantPluginPermissions(pluginId, withheld);
+      if (!result?.ok) throw new Error(result?.error?.message || 'grant failed');
+      setNotice({ tone: 'ok', text: t('settings.plugins.security.granted') });
+      await loadPlugins();
+    } catch (err) {
+      console.error('Failed to grant plugin permissions:', err);
+      setNotice({ tone: 'danger', text: t('settings.plugins.security.failed') });
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -169,7 +195,12 @@ const PluginsSettings = () => {
     setDialog(null);
     await applyUpdate(plugin, {
       allowUnsigned: type === 'unsigned' || Boolean(update?.requiresUnsignedApproval),
-      approvedPermissions: update?.permissions?.added || []
+      // Jede Erweiterung wird einzeln bestätigt: Permissions, Capabilities und
+      // Origins. Der Main-Prozess prüft dieselben Listen erneut.
+      approvedPermissions: update?.permissions?.added || [],
+      approvedCapabilities: update?.permissions?.addedCapabilities || [],
+      approvedWebSessionOrigins: update?.permissions?.addedWebSessionOrigins || [],
+      approvedExternalOrigins: update?.permissions?.addedExternalOrigins || []
     });
   };
 
@@ -322,6 +353,21 @@ const PluginsSettings = () => {
                     <span className="plugin-version">
                       {t('settings.plugins.updates.installedVersion')} {update?.installedVersion || '—'}
                     </span>
+                    {(security[plugin.id]?.withheldPermissions || []).length > 0 && (
+                      <div className="plugin-security-row">
+                        <span className="plugin-security-label">
+                          {t('settings.plugins.security.withheld')}:{' '}
+                          <code>{security[plugin.id].withheldPermissions.join(', ')}</code>
+                        </span>
+                        <button
+                          className="btn-secondary"
+                          onClick={() => grantWithheldPermissions(plugin.id)}
+                          disabled={busyId === plugin.id}
+                        >
+                          {t('settings.plugins.security.grant')}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="plugin-update-status">
@@ -501,6 +547,26 @@ const PluginsSettings = () => {
                       <ul className="plugin-permission-list">
                         {dialog.update.permissions.addedCapabilities.map((capability) => (
                           <li key={capability}><code>{capability}</code></li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {(dialog.update?.permissions?.addedWebSessionOrigins || []).length > 0 && (
+                    <>
+                      <p style={{ marginBottom: '4px' }}>{t('settings.plugins.updates.permissions.webSessionOrigins')}</p>
+                      <ul className="plugin-permission-list">
+                        {dialog.update.permissions.addedWebSessionOrigins.map((origin) => (
+                          <li key={origin}><code>{origin}</code></li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {(dialog.update?.permissions?.addedExternalOrigins || []).length > 0 && (
+                    <>
+                      <p style={{ marginBottom: '4px' }}>{t('settings.plugins.updates.permissions.externalOrigins')}</p>
+                      <ul className="plugin-permission-list">
+                        {dialog.update.permissions.addedExternalOrigins.map((origin) => (
+                          <li key={origin}><code>{origin}</code></li>
                         ))}
                       </ul>
                     </>

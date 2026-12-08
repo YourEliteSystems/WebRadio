@@ -195,6 +195,51 @@ test("Plugin B kann Item von Plugin A nicht via updateItem modifizieren", () => 
     }, /Keine Berechtigung/);
 });
 
+test("Plugin B kann kein neues Item in Section von Plugin A registrieren", () => {
+    assert.throws(() => {
+        NavigationRegistry.registerItem({
+            id: "plugin-b-injected",
+            parent: "custom-section-a",
+            label: "Injected"
+        }, "plugin-b");
+    }, /gehört nicht zu "plugin-b"/);
+});
+
+test("Plugin B kann eigenes Item nicht in fremde Section verschieben", () => {
+    NavigationRegistry.registerItem({
+        id: "plugin-b-movable",
+        label: "Movable"
+    }, "plugin-b");
+
+    assert.throws(() => {
+        NavigationRegistry.updateItem("plugin-b-movable", {
+            parent: "custom-section-a"
+        }, "plugin-b");
+    }, /gehört nicht zu "plugin-b"/);
+
+    NavigationRegistry.removeItem("plugin-b-movable", "plugin-b");
+});
+
+test("Plugin B kann eigenes Item nicht per Re-Registrierung in fremde Section verschieben", () => {
+    NavigationRegistry.registerSection({ id: "plugin-b-sec", label: "B" }, "plugin-b");
+    NavigationRegistry.registerItem({
+        id: "plugin-b-own-item",
+        parent: "plugin-b-sec",
+        label: "Own"
+    }, "plugin-b");
+
+    assert.throws(() => {
+        NavigationRegistry.registerItem({
+            id: "plugin-b-own-item",
+            parent: "custom-section-a",
+            label: "Own"
+        }, "plugin-b");
+    }, /gehört nicht zu "plugin-b"/);
+
+    assert.strictEqual(NavigationRegistry.getItem("plugin-b-own-item").parent, "plugin-b-sec");
+    NavigationRegistry.clearPlugin("plugin-b");
+});
+
 // ─────────────────────────────────────────────────────────────
 // 5. Plugin Lifecycle Cleanup
 // ─────────────────────────────────────────────────────────────

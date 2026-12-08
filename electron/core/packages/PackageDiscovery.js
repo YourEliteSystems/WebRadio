@@ -7,7 +7,6 @@ const {
   detectPackageType,
   readManifestWithInstall,
   createPackageFromDirectory,
-  PACKAGE_TYPES,
   KNOWN_PACKAGE_TYPES
 } = require("./PackageModel");
 

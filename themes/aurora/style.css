@@ -1,0 +1,51 @@
+:root {
+  /* Aurora Theme - Moderne Oberflächen mit Farbverläufen und Glaseffekten */
+
+  /* Background Colors */
+  --bg-main: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+  --bg-sidebar: rgba(26, 26, 46, 0.85);
+  --bg-card: rgba(255, 255, 255, 0.05);
+  --bg-card-hover: rgba(255, 255, 255, 0.1);
+
+  /* Titlebar */
+  --titlebar-bg: rgba(26, 26, 46, 0.95);
+
+  /* Text Colors */
+  --text-main: #e2e8f0;
+  --text-muted: #94a3b8;
+
+  /* Plugin View Fallbacks */
+  --bg: #1a1a2e;
+  --text: #e2e8f0;
+
+  /* Accent Colors - Aurora Gradient */
+  --accent-color: #8b5cf6;
+  --accent-hover: #7c3aed;
+  --accent-glow: rgba(139, 92, 246, 0.3);
+
+  /* Border Colors */
+  --border-color: rgba(255, 255, 255, 0.1);
+  --glass-border: 1px solid rgba(255, 255, 255, 0.1);
+
+  /* Release Channel Colors */
+  --release-alpha: #ef4444;
+  --release-beta: #f59e0b;
+  --release-rc: #8b5cf6;
+  --release-stable: #22c55e;
+
+  /* Shadows */
+  --shadow-sm: 0 4px 6px -1px rgba(0, 0, 0, 0.3), 0 2px 4px -1px rgba(0, 0, 0, 0.15);
+  --shadow-glow: 0 0 20px rgba(139, 92, 246, 0.25);
+
+  /* Transition */
+  --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Additional Variables */
+  --font-family: 'Inter', system-ui, sans-serif;
+  --channel-icon-color: #8b5cf6;
+}
+
+/* Override #app gradient for Aurora theme */
+#app {
+  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+}

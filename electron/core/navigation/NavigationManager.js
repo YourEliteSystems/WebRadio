@@ -33,7 +33,7 @@ class NavigationManager {
     /**
      * Registriert eine Section und broadcastet die Änderung.
      */
-    registerSection(section, ownerPluginId = null) {
+    registerSection(section, ownerPluginId) {
         const result = NavigationRegistry.registerSection(section, ownerPluginId);
         this._notifyChange();
         return result;
@@ -42,7 +42,7 @@ class NavigationManager {
     /**
      * Registriert ein Item und broadcastet die Änderung.
      */
-    registerItem(item, ownerPluginId = null) {
+    registerItem(item, ownerPluginId) {
         const result = NavigationRegistry.registerItem(item, ownerPluginId);
         this._notifyChange();
         return result;
@@ -51,7 +51,7 @@ class NavigationManager {
     /**
      * Aktualisiert ein Item und broadcastet die Änderung.
      */
-    updateItem(id, updates, ownerPluginId = null) {
+    updateItem(id, updates, ownerPluginId) {
         const result = NavigationRegistry.updateItem(id, updates, ownerPluginId);
         this._notifyChange();
         return result;
@@ -60,7 +60,7 @@ class NavigationManager {
     /**
      * Entfernt ein Item und broadcastet die Änderung.
      */
-    removeItem(id, ownerPluginId = null) {
+    removeItem(id, ownerPluginId) {
         const result = NavigationRegistry.removeItem(id, ownerPluginId);
         if (result) this._notifyChange();
         return result;
@@ -69,7 +69,7 @@ class NavigationManager {
     /**
      * Entfernt eine Section und broadcastet die Änderung.
      */
-    removeSection(id, ownerPluginId = null) {
+    removeSection(id, ownerPluginId) {
         const result = NavigationRegistry.removeSection(id, ownerPluginId);
         if (result) this._notifyChange();
         return result;

@@ -21,8 +21,9 @@ const fakeApp = {
   isPackaged: false
 };
 
+const ipcHandlers = new Map();
 const fakeIpcMain = {
-  handle: () => {},
+  handle: (channel, handler) => ipcHandlers.set(channel, handler),
   on: () => {}
 };
 
@@ -69,10 +70,20 @@ function loadPackageHandlers() {
   return require("../../electron/core/ipc/packageHandlers");
 }
 
+function loadIpcTrust() {
+  return require("../../electron/core/ipc/ipcTrust");
+}
+
+function trustedEvent() {
+  loadIpcTrust().setSettingsSenderIdForTests(1);
+  return { sender: { id: 1 } };
+}
+
 function resetCaches() {
   for (const key of Object.keys(require.cache)) {
     if (
       key.includes(path.join("electron", "core", "packages")) ||
+      key.includes(path.join("electron", "core", "ipc")) ||
       key.includes(path.join("electron", "core", "plugins")) ||
       key.includes(path.join("electron", "core", "themes")) ||
       key.includes(path.join("electron", "core", "storage")) ||
@@ -143,6 +154,10 @@ test("Install-Base wird durch setInstallBaseDir akzeptiert", () => {
   const baseDir = path.join(tmpRoot, "custom-package-install");
   pm.setInstallBaseDir(baseDir);
   assert.ok(fs.existsSync(baseDir));
+
+  const StorageManager = require("../../electron/core/storage/StorageManager");
+  assert.strictEqual(StorageManager.getActivePackageInstallBaseDir(), baseDir);
+  assert.ok(StorageManager.getPackageInstallBases().includes(baseDir));
 
   pm.shutdown();
 });
@@ -265,6 +280,100 @@ test("App-Pfad wird als Installationsziel abgelehnt", () => {
   pm.shutdown();
 });
 
+test("Lokale Installationsquellen sind auf die verwaltete Package-Data-Wurzel begrenzt", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+  const { isAllowedLocalSourcePath, getAllowedLocalSourceRoots, ERROR_CODES } =
+    loadPackageHandlers();
+
+  const allowedRoot = path.join(tmpRoot, "package-data");
+  const allowedSource = path.join(allowedRoot, "plugin-src");
+  fs.mkdirSync(allowedSource, { recursive: true });
+  const outside = path.join(tmpRoot, "outside-src");
+  fs.mkdirSync(outside, { recursive: true });
+
+  assert.ok(
+    getAllowedLocalSourceRoots().some((r) => path.resolve(r) === path.resolve(allowedRoot)),
+    "package-data muss immer als Quelle erlaubt sein"
+  );
+  assert.strictEqual(isAllowedLocalSourcePath(allowedSource), true);
+  assert.strictEqual(isAllowedLocalSourcePath(outside), false);
+
+  // setInstallBaseDir darf das Installationsziel nicht als Quelle freigeben
+  const installBase = path.join(tmpRoot, "install-base");
+  pm.setInstallBaseDir(installBase);
+  assert.strictEqual(isAllowedLocalSourcePath(installBase), false);
+  assert.ok(ERROR_CODES.PACKAGE_NOT_ALLOWED);
+
+  pm.shutdown();
+});
+
+test("package:install lehnt Quellen außerhalb der verwalteten Wurzel ab", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+
+  const register = loadPackageHandlers();
+  register();
+  const installHandler = ipcHandlers.get("package:install");
+  assert.strictEqual(typeof installHandler, "function");
+
+  const outside = makePluginFolder("ipc-outside-plugin", "IPC Outside Plugin", "1.0.0");
+  const rejected = installHandler(trustedEvent(), { localSourcePath: outside, type: "plugin" });
+  assert.strictEqual(rejected.success, false);
+  assert.strictEqual(rejected.error.code, "PACKAGE_NOT_ALLOWED");
+  assert.strictEqual(pm.has("ipc-outside-plugin"), false);
+
+  // Erlaubte Quelle: Verwaltete package-data-Wurzel
+  const allowedDir = path.join(tmpRoot, "package-data", "ipc-allowed-plugin");
+  fs.mkdirSync(allowedDir, { recursive: true });
+  fs.writeFileSync(path.join(allowedDir, "plugin.json"), JSON.stringify({
+    id: "ipc-allowed-plugin",
+    name: "IPC Allowed Plugin",
+    version: "1.0.0",
+    main: "main.js"
+  }));
+  fs.writeFileSync(path.join(allowedDir, "main.js"), "module.exports = { init: () => {}, destroy: () => {} };");
+
+  const accepted = installHandler(trustedEvent(), { localSourcePath: allowedDir, type: "plugin", enabled: true });
+  assert.strictEqual(accepted.ok, true, JSON.stringify(accepted));
+  assert.strictEqual(pm.has("ipc-allowed-plugin"), true);
+
+  pm.shutdown();
+});
+
+test("package:remove deinstalliert standardmäßig die Dateien", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+
+  const register = loadPackageHandlers();
+  register();
+  const removeHandler = ipcHandlers.get("package:remove");
+  assert.strictEqual(typeof removeHandler, "function");
+
+  const installBase = path.join(tmpRoot, "install-base");
+  pm.setInstallBaseDir(installBase);
+
+  const keepSource = makePluginFolder("ipc-keep-plugin", "IPC Keep Plugin", "1.0.0");
+  pm.installFromDirectory(keepSource, PACKAGE_TYPES.plugin, { enabled: true });
+  const keepPath = path.join(installBase, "plugins", "ipc-keep-plugin");
+  assert.ok(fs.existsSync(keepPath));
+
+  const kept = removeHandler(trustedEvent(), { id: "ipc-keep-plugin", deleteFiles: false });
+  assert.strictEqual(kept.ok, true);
+  assert.ok(fs.existsSync(keepPath), "deleteFiles:false muss Dateien behalten");
+
+  const deleteSource = makePluginFolder("ipc-delete-plugin", "IPC Delete Plugin", "1.0.0");
+  pm.installFromDirectory(deleteSource, PACKAGE_TYPES.plugin, { enabled: true });
+  const deletePath = path.join(installBase, "plugins", "ipc-delete-plugin");
+  assert.ok(fs.existsSync(deletePath));
+
+  const removed = removeHandler(trustedEvent(), { id: "ipc-delete-plugin" });
+  assert.strictEqual(removed.ok, true);
+  assert.strictEqual(fs.existsSync(deletePath), false, "Standard-Remove muss Dateien löschen");
+
+  pm.shutdown();
+});
+
 test("Path-Traversal-Verhalten wird von Validierung erkannt", () => {
   const { containsPathTraversal } = require("../../electron/core/packages/PackageValidator");
   assert.strictEqual(containsPathTraversal("../outside"), true);
@@ -305,10 +414,220 @@ test("Ungültige Permission wird durch Validator abgelehnt", () => {
   assert.strictEqual(result.valid, false);
 });
 
+test("package IPC lehnt Aufrufe aus dem Haupt-Renderer ab", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+
+  const register = loadPackageHandlers();
+  register();
+  const installHandler = ipcHandlers.get("package:install");
+  const allowedDir = path.join(tmpRoot, "package-data", "unauthorized-plugin");
+  fs.mkdirSync(allowedDir, { recursive: true });
+  fs.writeFileSync(path.join(allowedDir, "plugin.json"), JSON.stringify({
+    id: "unauthorized-plugin",
+    name: "Unauthorized Plugin",
+    version: "1.0.0",
+    main: "main.js"
+  }));
+  fs.writeFileSync(path.join(allowedDir, "main.js"), "module.exports = {};");
+
+  // No settings window registered: the main renderer (where plugin scripts run)
+  // must not be able to invoke package management.
+  loadIpcTrust().resetSettingsSenderForTests();
+  const denied = installHandler({ sender: { id: 999 } }, {
+    localSourcePath: allowedDir,
+    type: "plugin"
+  });
+  assert.strictEqual(denied.success, false);
+  assert.strictEqual(denied.error.code, "PACKAGE_PERMISSION_DENIED");
+  assert.strictEqual(pm.has("unauthorized-plugin"), false);
+
+  pm.shutdown();
+});
+
 // ─────────────────────────────────────────────────────────────
 // 4. Lifecycle Flow
 // ─────────────────────────────────────────────────────────────
 console.log("\n[4] Lifecycle Flow");
+
+test("Plugin-Toggle synchronisiert den Package-Registry-Status", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+
+  const installBase = path.join(tmpRoot, "install-base");
+  pm.setInstallBaseDir(installBase);
+
+  const pkgDir = makePluginFolder("toggle-sync-plugin", "Toggle Sync Plugin", "1.0.0");
+  pm.installFromDirectory(pkgDir, PACKAGE_TYPES.plugin, { enabled: true });
+  assert.strictEqual(pm.get("toggle-sync-plugin").enabled, true);
+
+  const { syncPackageEnabledState } = require("../../electron/core/ipc/pluginHandlers");
+  const disabled = syncPackageEnabledState("toggle-sync-plugin", false);
+  assert.strictEqual(disabled.ok, true);
+  assert.strictEqual(disabled.entry.enabled, false);
+  assert.strictEqual(pm.get("toggle-sync-plugin").enabled, false);
+
+  const enabled = syncPackageEnabledState("toggle-sync-plugin", true);
+  assert.strictEqual(enabled.ok, true);
+  assert.strictEqual(enabled.entry.enabled, true);
+  assert.strictEqual(pm.get("toggle-sync-plugin").enabled, true);
+
+  // A registry write failure must be visible to the IPC layer instead of
+  // being reported as a successful runtime toggle.
+  const registry = pm.registry();
+  const originalSetEnabled = registry.setEnabled;
+  registry.setEnabled = () => { throw new Error("simulated registry failure"); };
+  const failed = syncPackageEnabledState("toggle-sync-plugin", false);
+  registry.setEnabled = originalSetEnabled;
+  assert.strictEqual(failed.ok, false);
+  assert.match(failed.error, /simulated registry failure/);
+
+  pm.shutdown();
+});
+
+test("Install-Base wird nach einem Neustart aus settings.json geladen", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+  const baseDir = path.join(tmpRoot, "persisted-base");
+  pm.setInstallBaseDir(baseDir);
+  pm.shutdown();
+
+  // Fresh module instance models the next application start.
+  delete require.cache[require.resolve("../../electron/core/storage/StorageManager")];
+  const FreshStorageManager = require("../../electron/core/storage/StorageManager");
+  FreshStorageManager.initialize();
+
+  assert.strictEqual(
+    path.resolve(FreshStorageManager.getActivePackageInstallBaseDir()),
+    path.resolve(baseDir),
+    "Aktive Installationsbasis muss aus settings.json wiederhergestellt werden"
+  );
+  assert.ok(
+    FreshStorageManager.getPackageInstallBases().map((p) => path.resolve(p)).includes(path.resolve(baseDir)),
+    "Wiederhergestellte Basis muss der Runtime-Discovery bekannt sein"
+  );
+});
+
+test("Update nach Install-Base-Wechsel aktualisiert die bestehende Kopie und lässt keine zweite zurück", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+
+  const baseA = path.join(tmpRoot, "update-base-a");
+  const baseB = path.join(tmpRoot, "update-base-b");
+  pm.setInstallBaseDir(baseA);
+
+  const pkgDir = makePluginFolder("base-update-plugin", "Base Update Plugin", "1.0.0");
+  pm.installFromDirectory(pkgDir, PACKAGE_TYPES.plugin, { enabled: true });
+  const installedA = path.join(baseA, "plugins", "base-update-plugin");
+  assert.ok(fs.existsSync(path.join(installedA, "manifest.json")));
+
+  // Simulate a newer package source after the active base changed.
+  fs.writeFileSync(path.join(pkgDir, "manifest.json"), JSON.stringify({
+    id: "base-update-plugin",
+    name: "Base Update Plugin",
+    version: "2.0.0",
+    main: "main.js",
+    permissions: [],
+    capabilities: []
+  }, null, 2));
+
+  pm.setInstallBaseDir(baseB);
+  const result = pm.updateFromDirectory("base-update-plugin", pkgDir, PACKAGE_TYPES.plugin);
+
+  assert.strictEqual(result.package.version, "2.0.0");
+  assert.strictEqual(fs.existsSync(installedA), true, "Bestehende Kopie muss aktualisiert werden");
+  assert.strictEqual(fs.existsSync(path.join(baseB, "plugins", "base-update-plugin")), false,
+    "Update darf keine zweite ausführbare Kopie in der neuen Basis anlegen");
+  const entry = pm.get("base-update-plugin");
+  assert.strictEqual(entry.version, "2.0.0");
+  assert.strictEqual(path.resolve(entry.baseDir), path.resolve(baseA));
+  assert.strictEqual(entry.path, path.join("plugins", "base-update-plugin"));
+
+  pm.shutdown();
+});
+
+test("Replace-Installation nach Base-Wechsel bleibt in der bestehenden Basis", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+  const baseA = path.join(tmpRoot, "replace-base-a");
+  const baseB = path.join(tmpRoot, "replace-base-b");
+  pm.setInstallBaseDir(baseA);
+  const pkgDir = makePluginFolder("replace-base-plugin", "Replace Base", "1.0.0");
+  pm.installFromDirectory(pkgDir, PACKAGE_TYPES.plugin, { enabled: true });
+  const installedA = path.join(baseA, "plugins", "replace-base-plugin");
+
+  pm.setInstallBaseDir(baseB);
+  const replaced = pm.installFromDirectory(pkgDir, PACKAGE_TYPES.plugin, { allowReplace: true });
+  assert.strictEqual(replaced.success, true);
+  assert.strictEqual(fs.existsSync(installedA), true);
+  assert.strictEqual(fs.existsSync(path.join(baseB, "plugins", "replace-base-plugin")), false,
+    "Replace darf keine zweite Kopie in der neuen Basis anlegen");
+  assert.strictEqual(pm.get("replace-base-plugin").enabled, true,
+    "Replace muss den bestehenden Enabled-Status erhalten");
+  pm.shutdown();
+});
+
+test("Update verweigert eine entfernte Install-Base statt eine zweite Kopie anzulegen", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+
+  const baseA = path.join(tmpRoot, "removed-base-a");
+  const baseB = path.join(tmpRoot, "removed-base-b");
+  pm.setInstallBaseDir(baseA);
+  const pkgDir = makePluginFolder("removed-base-plugin", "Removed Base", "1.0.0");
+  pm.installFromDirectory(pkgDir, PACKAGE_TYPES.plugin, { enabled: true });
+
+  const installedA = path.join(baseA, "plugins", "removed-base-plugin");
+  assert.ok(fs.existsSync(installedA));
+
+  const StorageManager = require("../../electron/core/storage/StorageManager");
+  StorageManager.removePackageInstallBaseDir(baseA);
+  pm.setInstallBaseDir(baseB);
+
+  assert.throws(
+    () => pm.updateFromDirectory("removed-base-plugin", pkgDir, PACKAGE_TYPES.plugin),
+    /no longer managed/
+  );
+  assert.strictEqual(fs.existsSync(installedA), true, "Bestehende Kopie darf nicht verschwinden");
+  assert.strictEqual(fs.existsSync(path.join(baseB, "plugins", "removed-base-plugin")), false,
+    "Es darf keine zweite Kopie in der neuen Basis entstehen");
+
+  assert.throws(
+    () => pm.remove("removed-base-plugin", { deleteFiles: true }),
+    /no longer managed/
+  );
+  assert.strictEqual(pm.has("removed-base-plugin"), true,
+    "Registry-Eintrag darf ohne sichere Dateilöschung nicht verschwinden");
+  assert.strictEqual(fs.existsSync(installedA), true,
+    "Orphan darf bei verweigerter Deinstallation nicht entstehen");
+  pm.shutdown();
+});
+
+test("Entfernen löscht Dateien auch nach einem Install-Base-Wechsel", () => {
+  const pm = loadPackageManager();
+  pm.initialize();
+
+  const baseA = path.join(tmpRoot, "base-a");
+  pm.setInstallBaseDir(baseA);
+
+  const pkgDir = makePluginFolder("base-switch-plugin", "Base Switch Plugin", "1.0.0");
+  pm.installFromDirectory(pkgDir, PACKAGE_TYPES.plugin, { enabled: true });
+
+  const installedPath = path.join(baseA, "plugins", "base-switch-plugin");
+  assert.ok(fs.existsSync(installedPath));
+
+  pm.setInstallBaseDir(path.join(tmpRoot, "base-b"));
+  pm.remove("base-switch-plugin", { deleteFiles: true });
+
+  assert.strictEqual(
+    fs.existsSync(installedPath),
+    false,
+    "Dateien der ursprünglichen Installationsbasis müssen entfernt werden"
+  );
+  assert.strictEqual(pm.has("base-switch-plugin"), false);
+
+  pm.shutdown();
+});
 
 test("install -> enable -> disable -> remove", () => {
   const pm = loadPackageManager();

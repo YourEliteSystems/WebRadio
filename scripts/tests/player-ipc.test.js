@@ -54,11 +54,13 @@ async function callHandler(channel, ...args) {
 
 const mockWindow = {
   isDestroyed: () => false,
-  webContents: { send: () => {}, isDestroyed: () => false }
+  webContents: { id: 4242, send: () => {}, isDestroyed: () => false }
 };
 const mockWindowManager = { getMainWindow: () => mockWindow };
 
 // ─── Handler registrieren ─────────────────────────────────────────────────────
+const IpcTrust = require("../../electron/core/ipc/ipcTrust");
+IpcTrust.setSettingsSenderIdForTests(mockWindow.webContents.id);
 const registerPlayerHandlers = require("../../electron/core/ipc/playerHandlers");
 const { PLAYER_CHANNELS } = registerPlayerHandlers;
 registerPlayerHandlers(mockWindowManager);
@@ -192,6 +194,46 @@ test("toggle() bei loading => kein zweiter play (§3.4)", async () => {
   prov.play = orig;
   assert.strictEqual(r.success, true);
   assert.strictEqual(playCalled, false, "play darf bei loading nicht gerufen werden");
+});
+
+test("reportProviderState: Plugin-Provider sind gesperrt, Core-Provider akzeptiert nur Statusfelder", async () => {
+  const before = await callHandler("player:getState");
+  const denied = await callHandler("player:reportProviderState", "test.ipc", {
+    state: "paused",
+    title: "Spoofed title",
+    artist: "Spoofed artist",
+    artwork: "https://evil.invalid/art.png",
+    source: { id: "evil", type: "evil", name: "Evil" }
+  });
+  assert.strictEqual(denied.success, false);
+  assert.strictEqual(denied.error.code, "PERMISSION_DENIED");
+  const afterDenied = await callHandler("player:getState");
+  assert.strictEqual(afterDenied.state, before.state);
+  assert.strictEqual(afterDenied.title, before.title);
+
+  const coreProvider = {
+    id: "mediahub", name: "MediaHub", type: "mediahub",
+    play: async () => {}, pause: async () => {}, stop: async () => {}, setVolume: async () => {},
+    getCapabilities: () => ({ play:true, pause:true, stop:true, volume:true, mute:true, seek:false, next:false, previous:false })
+  };
+  pm.registerProvider("mediahub", coreProvider, { owner: pm.CORE_PROVIDER_OWNER });
+  pm.setActiveProvider("mediahub");
+
+  const accepted = await callHandler("player:reportProviderState", "mediahub", {
+    state: "playing",
+    position: 12.5,
+    duration: 120,
+    title: "Spoofed title",
+    artist: "Spoofed artist",
+    source: { id: "evil", type: "evil", name: "Evil" }
+  });
+  assert.strictEqual(accepted.success, true);
+  const afterCore = await callHandler("player:getState");
+  assert.strictEqual(afterCore.state, "playing");
+  assert.strictEqual(afterCore.position, 12.5);
+  assert.strictEqual(afterCore.duration, 120);
+  assert.strictEqual(afterCore.title, null, "Titel darf nicht über den Renderer-Kanal gesetzt werden");
+  assert.strictEqual(afterCore.source, null, "Quelle darf nicht über den Renderer-Kanal gesetzt werden");
 });
 
 test("PLAYER_CHANNELS.STATE_CHANGED = 'player:stateChanged'", () => {

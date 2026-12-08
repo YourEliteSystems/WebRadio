@@ -235,7 +235,9 @@ The rescan performs the following steps:
 3. Detect changes using a stable fingerprint of each plugin
    (manifest fields + plugin path + main file).
 4. Treat plugins that are no longer present as removed.
-5. Honour the `enabled` flag from `userData/plugins/plugins.json`.
+5. Honour the `enabled` flag from `userData/plugins/plugins.json`. A corrupt or
+   unreadable file activates fail-safe mode: only plugins with an explicit
+   `enabled: true` entry are started.
 6. Start, restart or stop plugins as required using the existing
    `PluginRuntime.start()` / `PluginRuntime.stop()` lifecycle.
 7. Emit a `plugins:changed` event on the eventBus and broadcast
@@ -243,6 +245,9 @@ The rescan performs the following steps:
 
 A plugin that fails during start or stop is logged via the existing
 `LogManager` and the rescan continues with the remaining plugins.
+`togglePlugin()` returns `false` when an enabled plugin cannot be started (or
+the new state cannot be persisted); the IPC layer reports
+`PLUGIN_START_FAILED` and does not broadcast or persist a false success.
 
 ### Returns
 

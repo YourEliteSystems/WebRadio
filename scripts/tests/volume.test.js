@@ -29,9 +29,10 @@ function test(name, fn) {
 console.log("\n[1] Volume Persistence Check");
 
 test("Volume wird in localStorage gespeichert", () => {
-    // Test ist konzeptionell - die Logik ist im Renderer (usePlayer hook)
-    // Hier prüfen wir nur dass die Architektur korrekt ist
-    assert.ok(true, "Volume-Persistenz ist im usePlayer Hook implementiert");
+    const usePlayerPath = path.join(__dirname, "../../renderer/hooks/usePlayer.js");
+    const content = fs.readFileSync(usePlayerPath, "utf8");
+    assert.ok(content.includes("localStorage.setItem('webradio_volume'"),
+        "usePlayer muss den Volume-Wert tatsächlich persistieren");
 });
 
 // ─────────────────────────────────────────────────────────────

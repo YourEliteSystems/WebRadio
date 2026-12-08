@@ -2,6 +2,12 @@ const { ipcMain } = require("electron");
 const path = require("path");
 const FavoritesManager = require("../storage/FavoritesManager");
 const HistoryManager   = require("../storage/HistoryManager");
+const { isTrustedAppSender } = require("./ipcTrust");
+
+function denyUntrusted(event, operation) {
+    if (isTrustedAppSender(event)) return null;
+    return { ok: false, error: { code: "FORBIDDEN", message: `${operation} ist nur in einem Anwendungsfenster erlaubt.` } };
+}
 
 // Utility für Input-Validierung
 function validateString(input, paramName) {
@@ -31,27 +37,37 @@ function registerStorageHandlers() {
 
     // Verlauf
 
-    ipcMain.handle("history:get", () => {
+    ipcMain.handle("history:get", (event) => {
+        const denied = denyUntrusted(event, "history:get");
+        if (denied) return denied;
         return HistoryManager.getAll();
     });
 
-    ipcMain.handle("history:add", (_, entry) => {
+    ipcMain.handle("history:add", (event, entry) => {
+        const denied = denyUntrusted(event, "history:add");
+        if (denied) return denied;
         const validated = validateEntry(entry);
         return HistoryManager.add(validated);
     });
 
     // Favoriten
 
-    ipcMain.handle("favorites:get", () => {
+    ipcMain.handle("favorites:get", (event) => {
+        const denied = denyUntrusted(event, "favorites:get");
+        if (denied) return denied;
         return FavoritesManager.getAll();
     });
 
-    ipcMain.handle("favorites:add", (_, entry) => {
+    ipcMain.handle("favorites:add", (event, entry) => {
+        const denied = denyUntrusted(event, "favorites:add");
+        if (denied) return denied;
         const validated = validateEntry(entry);
         return FavoritesManager.add(validated);
     });
 
-    ipcMain.handle("favorites:remove", (_, url) => {
+    ipcMain.handle("favorites:remove", (event, url) => {
+        const denied = denyUntrusted(event, "favorites:remove");
+        if (denied) return denied;
         const validatedUrl = validateString(url, "url");
         return FavoritesManager.remove(validatedUrl);
     });

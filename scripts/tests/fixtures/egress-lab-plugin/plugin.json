@@ -1,0 +1,11 @@
+{
+  "id": "egress-lab-test",
+  "name": "Egress Lab Test Plugin",
+  "version": "0.1.0",
+  "description": "Isoliertes Test-Plugin für das Egress-Gate-Labor",
+  "author": "WebRadio Lab",
+  "renderer": "renderer.js",
+  "permissions": [],
+  "capabilities": [],
+  "externalOrigins": []
+}

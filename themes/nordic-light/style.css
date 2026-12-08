@@ -1,0 +1,46 @@
+:root {
+  /* Nordic Light Theme - Helles, minimalistisches Design mit Blautönen */
+
+  /* Background Colors */
+  --bg-main: #f8fafc;
+  --bg-sidebar: rgba(248, 250, 252, 0.95);
+  --bg-card: rgba(255, 255, 255, 0.9);
+  --bg-card-hover: rgba(241, 245, 249, 0.95);
+
+  /* Titlebar */
+  --titlebar-bg: #f1f5f9;
+
+  /* Text Colors */
+  --text-main: #1e293b;
+  --text-muted: #64748b;
+
+  /* Plugin View Fallbacks */
+  --bg: #f8fafc;
+  --text: #1e293b;
+
+  /* Accent Colors - Nordic Blue */
+  --accent-color: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-glow: rgba(59, 130, 246, 0.25);
+
+  /* Border Colors */
+  --border-color: rgba(59, 130, 246, 0.2);
+  --glass-border: 1px solid rgba(59, 130, 246, 0.2);
+
+  /* Release Channel Colors */
+  --release-alpha: #ef4444;
+  --release-beta: #f59e0b;
+  --release-rc: #8b5cf6;
+  --release-stable: #22c55e;
+
+  /* Shadows */
+  --shadow-sm: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+  --shadow-glow: 0 0 15px rgba(59, 130, 246, 0.2);
+
+  /* Transition */
+  --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Additional Variables */
+  --font-family: 'Inter', system-ui, sans-serif;
+  --channel-icon-color: #3b82f6;
+}

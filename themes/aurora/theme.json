@@ -1,0 +1,14 @@
+{
+  "id": "aurora",
+  "name": "Aurora",
+  "version": "1.0.0",
+  "author": "WebRadio",
+  "description": "Moderne Oberflächen mit dezenten Farbverläufen und zurückhaltenden Glaseffekten.",
+  "css": "style.css",
+  "keywords": [
+    "gradient",
+    "glass",
+    "modern",
+    "aurora"
+  ]
+}

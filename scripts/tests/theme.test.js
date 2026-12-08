@@ -12,6 +12,12 @@ console.log("==========================================");
 
 let testsPassed = 0;
 let testsFailed = 0;
+let testsSkipped = 0;
+
+class SkipTest extends Error {}
+function skipTest(reason) {
+    throw new SkipTest(reason);
+}
 
 function test(name, fn) {
     try {
@@ -19,6 +25,11 @@ function test(name, fn) {
         console.log(`  ✅ ${name}`);
         testsPassed++;
     } catch (err) {
+        if (err instanceof SkipTest) {
+            console.log(`  ⏭️ ${name} (${err.message})`);
+            testsSkipped++;
+            return;
+        }
         console.error(`  ❌ ${name}`);
         console.error(`     Error: ${err.message}`);
         testsFailed++;
@@ -71,8 +82,7 @@ test("ThemeManager initialisiert korrekt", () => {
     // Skip in test environment without Electron
     const isTestEnv = !process.versions.electron;
     if (isTestEnv) {
-        assert.ok(true, "Skipped in test environment (requires Electron app)");
-        return;
+        skipTest("requires Electron app");
     }
 
     ThemeManager.initialized = false;
@@ -87,8 +97,7 @@ test("ThemeManager lädt Themes aus Theme-Verzeichnis", () => {
     // Skip in test environment without Electron
     const isTestEnv = !process.versions.electron;
     if (isTestEnv) {
-        assert.ok(true, "Skipped in test environment (requires Electron app)");
-        return;
+        skipTest("requires Electron app");
     }
 
     ThemeManager.initialized = false;
@@ -136,8 +145,7 @@ test("reloadThemes() gibt strukturiertes Ergebnis zurück", () => {
     // Skip in test environment without Electron
     const isTestEnv = !process.versions.electron;
     if (isTestEnv) {
-        assert.ok(true, "Skipped in test environment (requires Electron app)");
-        return;
+        skipTest("requires Electron app");
     }
 
     ThemeManager.initialize();
@@ -167,8 +175,7 @@ test("ThemeLoader.getUserThemesPath() gibt gültigen Pfad zurück", () => {
     // Skip in test environment without Electron
     const isTestEnv = !process.versions.electron;
     if (isTestEnv) {
-        assert.ok(true, "Skipped in test environment (requires Electron app)");
-        return;
+        skipTest("requires Electron app");
     }
 
     const themesPath = ThemeLoader.getUserThemesPath();
@@ -180,8 +187,7 @@ test("ThemeLoader discoverThemes gibt Array zurück", () => {
     // Skip in test environment without Electron
     const isTestEnv = !process.versions.electron;
     if (isTestEnv) {
-        assert.ok(true, "Skipped in test environment (requires Electron app)");
-        return;
+        skipTest("requires Electron app");
     }
 
     const themes = ThemeLoader.discoverThemes();
@@ -193,8 +199,7 @@ test("ThemeLoader findet Built-in Themes im Development-Modus", () => {
     // Skip in test environment without Electron
     const isTestEnv = !process.versions.electron;
     if (isTestEnv) {
-        assert.ok(true, "Skipped in test environment (requires Electron app)");
-        return;
+        skipTest("requires Electron app");
     }
 
     const themes = ThemeLoader.discoverThemes();
@@ -211,8 +216,7 @@ test("ThemeLoader scannt beide Verzeichnisse (Built-in + User)", () => {
     // Skip in test environment without Electron
     const isTestEnv = !process.versions.electron;
     if (isTestEnv) {
-        assert.ok(true, "Skipped in test environment (requires Electron app)");
-        return;
+        skipTest("requires Electron app");
     }
 
     const themes = ThemeLoader.discoverThemes();
@@ -228,8 +232,7 @@ test("ThemeLoader User Theme überschreibt Built-in Theme mit gleicher ID", () =
     // Skip in test environment without Electron
     const isTestEnv = !process.versions.electron;
     if (isTestEnv) {
-        assert.ok(true, "Skipped in test environment (requires Electron app)");
-        return;
+        skipTest("requires Electron app");
     }
 
     // Dieser Test ist konzeptionell - die Logik ist in discoverThemes implementiert
@@ -265,7 +268,7 @@ test("Kein ThemeProvider existiert (entfernt)", () => {
 // Zusammenfassung
 // ─────────────────────────────────────────────────────────────
 console.log("\n==========================================");
-console.log(`Ergebnis: ${testsPassed} bestanden, ${testsFailed} fehlgeschlagen.`);
+console.log(`Ergebnis: ${testsPassed} bestanden, ${testsSkipped} übersprungen, ${testsFailed} fehlgeschlagen.`);
 console.log("==========================================");
 
 if (testsFailed > 0) {

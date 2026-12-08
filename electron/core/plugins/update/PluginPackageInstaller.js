@@ -25,6 +25,9 @@ const crypto = require("crypto");
 const semver = require("./PluginSemver");
 const UpdateManifest = require("./UpdateManifest");
 const ZipArchive = require("./ZipArchive");
+const FilesPolicy = require("../../packages/FilesPolicy");
+const PluginPermissions = require("../PluginPermissions");
+const PluginTrust = require("../PluginTrust");
 
 const MAX_ARCHIVE_BYTES = UpdateManifest.MAX_PACKAGE_BYTES;
 
@@ -68,6 +71,79 @@ function removeDirectory(target) {
   }
 }
 
+function removeDirectoryWithRetry(target, attempts = 6) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true, maxRetries: 0 });
+      return true;
+    } catch (error) {
+      if (!["EBUSY", "EPERM", "ENOTEMPTY", "EACCES"].includes(error.code)) {
+        return false;
+      }
+      sleepSync(40 * (attempt + 1));
+    }
+  }
+  return false;
+}
+
+/**
+ * Moves a directory even when source and destination live on different
+ * volumes. A plain rename() fails with EXDEV there. In that case the directory
+ * is copied next to the destination (same volume), renamed atomically into
+ * place, and only then is the source removed. The temporary copy is always
+ * below the destination's parent, so the final rename never crosses volumes.
+ *
+ * Plugin packages are validated to contain no symlinks; the copy additionally
+ * runs through FilesPolicy.safeCopyDirectory, which rejects links instead of
+ * following them.
+ *
+ * @param {string} from
+ * @param {string} to
+ * @param {{removeSourceFailureFatal?: boolean}} [options]
+ */
+function moveDirectory(from, to, options = {}) {
+  const removeSourceFailureFatal = options.removeSourceFailureFatal !== false;
+
+  try {
+    renameWithRetry(from, to);
+    return;
+  } catch (error) {
+    if (error.code !== "EXDEV") throw error;
+  }
+
+  const parent = path.dirname(to);
+  const temporary = path.join(parent, `.incoming-${path.basename(to)}-${newId()}`);
+
+  try {
+    fs.mkdirSync(parent, { recursive: true });
+    removeDirectory(temporary);
+    FilesPolicy.safeCopyDirectory(from, temporary);
+    renameWithRetry(temporary, to);
+  } catch (error) {
+    removeDirectory(temporary);
+    throw error;
+  }
+
+  if (!removeDirectoryWithRetry(from)) {
+    // Die Promotion ist bereits erfolgreich. Ein blockiertes Quell-Löschen
+    // darf sie nicht als Fehlschlag erscheinen lassen; wenn möglich wird die
+    // Quelle zur Seite geräumt, damit der Zielpfad nicht doppelt belegt ist.
+    const stale = path.join(path.dirname(from), `.stale-${path.basename(from)}-${newId()}`);
+    let relocated = false;
+    try {
+      fs.renameSync(from, stale);
+      relocated = removeDirectoryWithRetry(stale);
+    } catch {
+      /* Quell-Verzeichnis bleibt liegen; unten wird der Zustand gemeldet. */
+    }
+    if (removeSourceFailureFatal && !relocated && fs.existsSync(from)) {
+      const error = new Error(`Cross-volume move left the source directory behind: ${from}`);
+      error.code = "EXDEV_SOURCE_REMAINS";
+      throw error;
+    }
+  }
+}
+
 class PluginPackageInstaller {
   constructor(options = {}) {
     this.pluginsRoot = options.pluginsRoot;
@@ -75,6 +151,10 @@ class PluginPackageInstaller {
     this.appVersion = options.appVersion || "0.0.0";
     this.logger = options.logger || { info() {}, warn() {}, error() {} };
     this.now = options.now || (() => new Date());
+    // Tests, die keinen echten userData-Kontext haben, können die Persistenz
+    // abschalten; im Produktivpfad ist sie immer aktiv.
+    // Injizierbare Zustimmungs-Schnittstelle; im Produktivpfad PluginTrust.
+    this.consentStore = options.consentStore === undefined ? PluginTrust : options.consentStore;
   }
 
   _paths(pluginId) {
@@ -103,6 +183,9 @@ class PluginPackageInstaller {
       manifest,
       packagePath,
       approvedPermissions = [],
+      approvedCapabilities = [],
+      approvedWebSessionOrigins = [],
+      approvedExternalOrigins = [],
       reload,
       localization = null
     } = params;
@@ -124,14 +207,30 @@ class PluginPackageInstaller {
       );
     }
 
+    // Zustimmung wird im tatsächlichen Installationspfad erneut erzwungen –
+    // der Update-Dialog allein ist keine Sicherheitsgrenze.
     const permissions = UpdateManifest.diffPermissions(installedManifest, manifest);
-    const approved = new Set(approvedPermissions);
-    const unapproved = permissions.added.filter((permission) => !approved.has(permission));
-    if (unapproved.length > 0) {
+    const approvalGroups = [
+      { key: "permissions", added: permissions.added, approved: approvedPermissions },
+      { key: "capabilities", added: permissions.addedCapabilities, approved: approvedCapabilities },
+      { key: "webSessionOrigins", added: permissions.addedWebSessionOrigins, approved: approvedWebSessionOrigins },
+      { key: "externalOrigins", added: permissions.addedExternalOrigins, approved: approvedExternalOrigins }
+    ];
+    const missingApprovals = {};
+    for (const group of approvalGroups) {
+      const approved = new Set(Array.isArray(group.approved) ? group.approved : []);
+      const unapproved = (Array.isArray(group.added) ? group.added : [])
+        .filter((item) => !approved.has(item));
+      if (unapproved.length > 0) missingApprovals[group.key] = unapproved;
+    }
+    if (Object.keys(missingApprovals).length > 0) {
+      const summary = Object.entries(missingApprovals)
+        .map(([key, values]) => `${key}: ${values.join(", ")}`)
+        .join("; ");
       return failure(
         "permissions_not_approved",
-        `Zusätzliche Berechtigungen wurden nicht bestätigt: ${unapproved.join(", ")}`,
-        { added: permissions.added }
+        `Zusätzliche Rechte wurden nicht bestätigt: ${summary}`,
+        { added: permissions.added, missing: missingApprovals }
       );
     }
 
@@ -180,9 +279,15 @@ class PluginPackageInstaller {
         const b = new Set(Array.isArray(right) ? right : []);
         return a.size === b.size && [...a].every((item) => b.has(item));
       };
-      if (!sameSet(packageManifest.permissions, manifest.permissions) ||
+      const samePermissionSet = (left, right) => {
+        const a = new Set(PluginPermissions.expandPermissions(left));
+        const b = new Set(PluginPermissions.expandPermissions(right));
+        return a.size === b.size && [...a].every((item) => b.has(item));
+      };
+      if (!samePermissionSet(packageManifest.permissions, manifest.permissions) ||
           !sameSet(packageManifest.capabilities, manifest.capabilities) ||
-          !sameSet(packageManifest.webSessionOrigins, manifest.webSessionOrigins)) {
+          !sameSet(packageManifest.webSessionOrigins, manifest.webSessionOrigins) ||
+          !sameSet(packageManifest.externalOrigins, manifest.externalOrigins)) {
         return failure(
           "package_permissions_mismatch",
           "Die plugin.json im Paket deklariert andere Berechtigungen als das geprüfte Manifest."
@@ -212,10 +317,28 @@ class PluginPackageInstaller {
         catalogsProvisioned = true;
       }
 
-      renameWithRetry(pluginDirectory, paths.backup);
+      moveDirectory(pluginDirectory, paths.backup);
       movedToBackup = true;
-      renameWithRetry(paths.staging, pluginDirectory);
+      // Staging removal is best-effort: activation already succeeded and the
+      // finally block cleans the staging directory.
+      moveDirectory(paths.staging, pluginDirectory, { removeSourceFailureFatal: false });
       installed = true;
+
+      // Eine bestätigte Rechteerweiterung muss dauerhaft gelten. Ohne diesen
+      // Schritt würde der Loader die neu freigegebenen Wildcard-Rechte nach
+      // dem Update sofort wieder zurückhalten.
+      // Nur Rechte persistieren, die dieses Update tatsächlich hinzufügt.
+      // Sonst könnte ein Aufrufer beliebige künftige Rechte vorab freigeben.
+      const addedPermissions = new Set(Array.isArray(permissions.added) ? permissions.added : []);
+      const consentableApprovals = (Array.isArray(approvedPermissions) ? approvedPermissions : [])
+        .filter((permission) => addedPermissions.has(permission) &&
+          PluginPermissions.CONSENT_REQUIRED_PERMISSIONS.includes(permission));
+      if (this.consentStore && consentableApprovals.length > 0) {
+        const consent = this.consentStore.grantConsent(manifest.pluginId, consentableApprovals);
+        if (!consent.ok) {
+          return failure("consent_persist_failed", consent.error || "Die Zustimmung konnte nicht gespeichert werden.");
+        }
+      }
 
       const reloadResult = typeof reload === "function" ? await reload(manifest.pluginId) : { ok: true };
       if (reloadResult && reloadResult.ok === false) {
@@ -261,7 +384,7 @@ class PluginPackageInstaller {
       }
       if (movedToBackup) {
         try {
-          renameWithRetry(paths.backup, pluginDirectory);
+          moveDirectory(paths.backup, pluginDirectory);
         } catch {
           return failure("rollback_failed", "Die vorherige Version konnte nicht zurückgeholt werden.", { backupPath: paths.backup });
         }
@@ -280,9 +403,9 @@ class PluginPackageInstaller {
       if (fs.existsSync(pluginDirectory)) {
         fs.mkdirSync(path.dirname(trash), { recursive: true });
         removeDirectory(trash);
-        renameWithRetry(pluginDirectory, trash);
+        moveDirectory(pluginDirectory, trash);
       }
-      renameWithRetry(backup, pluginDirectory);
+      moveDirectory(backup, pluginDirectory, { removeSourceFailureFatal: false });
 
       // Kataloge gehören zum Rollback: Die vorherige Version muss auch ihre
       // vorherigen Texte sehen.
@@ -311,3 +434,5 @@ class PluginPackageInstaller {
 
 module.exports = PluginPackageInstaller;
 module.exports.renameWithRetry = renameWithRetry;
+module.exports.moveDirectory = moveDirectory;
+module.exports.removeDirectoryWithRetry = removeDirectoryWithRetry;

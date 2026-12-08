@@ -40,6 +40,9 @@ function createFakeSession(partition) {
     on(event, handler) {
       if (event === "will-download") this.downloadHandler = handler;
     },
+    async resolveProxy() { return `PROXY 127.0.0.1:${TEST_EGRESS_PORT}`; },
+    async clearAuthCache() {},
+    closeAllConnections() {},
     webRequest: {
       onBeforeRequest(filter, callback) {
         ses.requestFilter = { filter, callback };
@@ -134,6 +137,47 @@ const manager = PluginWebSessionManager;
 const ORIGINS = ["https://music.youtube.com", "https://accounts.google.com"];
 const PLUGIN_ID = "mediahub";
 const SESSION_ID = "youtube-music";
+const TEST_EGRESS_PORT = 3128;
+
+// Der Produktivpfad ist immer an ein Egress-Profil gebunden. Die Tests
+// bilden das mit einem Registry-Double ab; es gibt keinen direkten Pfad.
+function testPolicy(pluginId, origins) {
+  return Object.freeze({
+    pluginId,
+    webSessionOrigins: [...origins],
+    webSessionOauthOrigins: [],
+    webSessionImageOrigins: [],
+    webSessionMediaOrigins: [],
+    webSessionIframeOrigins: [],
+    webSessionWebsocketOrigins: [],
+    capabilityOrigins: [],
+    externalOrigins: [],
+    hasCapability: () => true,
+    hasPermission: () => true
+  });
+}
+
+manager.configureEgress({
+  registry: {
+    bindSessionPartition() { return true; },
+    async registerWebContents() {
+      return { id: "test-profile", state: "ready", port: TEST_EGRESS_PORT };
+    },
+    getProfileForWebContents() {
+      return { id: "test-profile", state: "ready", port: TEST_EGRESS_PORT };
+    },
+    async blockProfile() { return true; },
+    async unregisterWebContents() { return true; }
+  }
+});
+
+const rawCreate = manager.create.bind(manager);
+manager.create = (pluginId, origins, options = {}, policy = null) => rawCreate(
+  pluginId,
+  origins,
+  options,
+  policy || testPolicy(pluginId, origins)
+);
 
 console.log("==========================================");
 console.log("🧪 Starte Web-Session API Tests");
@@ -159,6 +203,7 @@ function authorizedApi(overrides = {}) {
     permissions: [],
     capabilities: ["web-session", "web-session-media"],
     webSessionOrigins: ORIGINS,
+    _isolationPolicy: testPolicy(PLUGIN_ID, ORIGINS),
     ...overrides
   });
 }
@@ -338,7 +383,7 @@ test("create ist für dieselbe Session idempotent", () => {
   assert.strictEqual(FakeWebContentsView.instances.length, count);
 });
 
-test("request-Filter erlaubt nur HTTPS/WSS/Data/Blob und sperrt Dateizugriff", () => {
+test("request-Filter erlaubt nur deklarierte Origins und sperrt private/Datei-Ziele", () => {
   reset();
   manager.create(PLUGIN_ID, ORIGINS, {
     pluginId: PLUGIN_ID, sessionId: SESSION_ID, origin: "https://music.youtube.com"
@@ -347,14 +392,19 @@ test("request-Filter erlaubt nur HTTPS/WSS/Data/Blob und sperrt Dateizugriff", (
   assert.ok(filter, "onBeforeRequest muss registriert sein");
   assert.deepStrictEqual(filter.filter.urls, ["<all_urls>"]);
 
-  const decide = (url) => {
+  const decide = (url, resourceType = "") => {
     let cancelled = null;
-    filter.callback({ url }, (result) => { cancelled = result.cancel; });
+    filter.callback({ url, resourceType }, (result) => { cancelled = result.cancel; });
     return cancelled;
   };
 
   assert.strictEqual(decide("https://music.youtube.com/watch?v=1"), false);
-  assert.strictEqual(decide("wss://music.youtube.com/socket"), false);
+  assert.strictEqual(decide("https://music.youtube.com/watch?v=1", "xhr"), false);
+  assert.strictEqual(decide("https://evil.example/watch?v=1"), true);
+  assert.strictEqual(decide("https://evil.example/watch?v=1", "xhr"), true);
+  assert.strictEqual(decide("wss://music.youtube.com/socket", "webSocket"), true);
+  assert.strictEqual(decide("https://127.0.0.1/internal"), true);
+  assert.strictEqual(decide("https://localhost/internal"), true);
   assert.strictEqual(decide("data:text/plain,hello"), false);
   assert.strictEqual(decide("blob:https://music.youtube.com/uuid"), false);
   assert.strictEqual(decide("file:///C:/Windows/win.ini"), true);
@@ -609,7 +659,8 @@ test("web-session ohne web-session-media darf verwalten, aber keine Medien lesen
     id: "session-only",
     permissions: [],
     capabilities: ["web-session"],
-    webSessionOrigins: ["https://music.youtube.com"]
+    webSessionOrigins: ["https://music.youtube.com"],
+    _isolationPolicy: testPolicy("session-only", ["https://music.youtube.com"])
   });
 
   const state = api.webSession.create({
@@ -649,7 +700,8 @@ test("Plugin kann keine fremde Plugin-ID oder Session-Identität übernehmen", (
     id: "other-plugin",
     permissions: [],
     capabilities: ["web-session", "web-session-media"],
-    webSessionOrigins: ["https://music.youtube.com"]
+    webSessionOrigins: ["https://music.youtube.com"],
+    _isolationPolicy: testPolicy("other-plugin", ["https://music.youtube.com"])
   });
   assert.throws(() => other.webSession.getState(SESSION_ID), (error) => error.code === "SESSION_NOT_FOUND");
 });

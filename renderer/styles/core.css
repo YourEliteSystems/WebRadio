@@ -1251,3 +1251,26 @@ canvas#vu {
   color: var(--update-channel-color, #8b5cf6);
   flex-shrink: 0;
 }
+/* Beta.2: Zustimmung zu zurückgehaltenen Plugin-Rechten */
+.plugin-security-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.plugin-security-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.plugin-security-label code {
+  font-size: 11px;
+}
+
+.plugin-security-row button {
+  width: auto;
+  padding: 3px 10px;
+  font-size: 11px;
+}

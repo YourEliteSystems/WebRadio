@@ -4,9 +4,11 @@ const { ipcMain } = require("electron");
 const IntegrationManager = require("../integrations/IntegrationManager");
 const DiscordRichPresence = require("../services/DiscordRichPresence");
 const SettingsManager = require("../storage/SettingsManager");
+const { isSettingsSender, isTrustedAppSender } = require("./ipcTrust");
 
-function registerIntegrationHandlers(mainWindow) {
-  ipcMain.handle("integrations:get", () => {
+function registerIntegrationHandlers(_mainWindow) {
+  ipcMain.handle("integrations:get", (event) => {
+    if (!isTrustedAppSender(event)) return [];
     const integrations = IntegrationManager.getIntegrations();
     // Discord-RPC Status aus SettingsManager hinzufügen (Single Source of Truth)
     const settings = SettingsManager.get();
@@ -26,7 +28,10 @@ function registerIntegrationHandlers(mainWindow) {
     ];
   });
 
-  ipcMain.handle("integrations:toggle", async (_, id, enabled) => {
+  ipcMain.handle("integrations:toggle", async (event, id, enabled) => {
+    if (!isSettingsSender(event)) {
+      return { ok: false, error: { code: "FORBIDDEN", message: "Integrationsänderungen sind nur im Settings-Fenster erlaubt." } };
+    }
     if (id === "discord-rpc") {
       // Discord-RPC speziell behandeln: direkter Zugriff auf DiscordRichPresence
       const result = await DiscordRichPresence.updateSettings(enabled);
@@ -37,7 +42,10 @@ function registerIntegrationHandlers(mainWindow) {
     return { ok: true };
   });
 
-  ipcMain.handle("integrations:update", async (_, data) => {
+  ipcMain.handle("integrations:update", async (event, data) => {
+    if (!isSettingsSender(event)) {
+      return { ok: false, error: { code: "FORBIDDEN", message: "Integrationsänderungen sind nur im Settings-Fenster erlaubt." } };
+    }
     if (data && data.id) {
       if (data.id === "discord-rpc") {
         // Discord-RPC speziell behandeln
@@ -56,7 +64,8 @@ function registerIntegrationHandlers(mainWindow) {
     return { ok: false, error: { code: "INVALID_INPUT", message: "Keine gültigen Daten" } };
   });
 
-  ipcMain.handle("integrations:getRendererScripts", () => {
+  ipcMain.handle("integrations:getRendererScripts", (event) => {
+    if (!isTrustedAppSender(event)) return [];
     return IntegrationManager.getRendererScripts();
   });
 }

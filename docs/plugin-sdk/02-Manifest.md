@@ -210,6 +210,56 @@ See [Capabilities & Plugin HTTP Environment](13-Capabilities.md) for the current
 
 ---
 
+## externalOrigins
+
+Optional list of exact external HTTPS origins the plugin needs beyond static capability origins. Only usable together with an origin-capable capability (`external-origin`, `youtube-iframe`, `youtube-api`). These origins are not automatically promoted to script/frame/XHR/image permissions in an isolated plugin view; typed capability rules still apply. `youtube-media` has no `externalOrigins` escape hatch and is declared separately.
+
+```json
+{
+    "capabilities": ["external-origin"],
+    "externalOrigins": ["https://api.example.com", "https://cdn.example.com"]
+}
+```
+
+Rules:
+
+* HTTPS only, exact origin (scheme + host + optional port)
+* no path, query, fragment, credentials or wildcard host
+* at most 32 entries
+* invalid entries reject the manifest; they never widen access
+* the list is part of the fingerprint and of the update consent: adding an origin requires explicit approval before installation
+
+---
+
+## ui
+
+Optional declaration of the plugin's UI technology and renderer entry point.
+
+```json
+{
+    "renderer": "renderer.js",
+    "ui": {
+        "framework": "react",
+        "entry": "renderer.js"
+    }
+}
+```
+
+Rules:
+
+* Supported frameworks: `vanilla` (default) and `react`
+* Unknown frameworks are rejected by validation
+* `ui.entry` must be a safe relative path inside the plugin directory; it is used as
+  the renderer script when `renderer` is absent
+* Omitting `ui` keeps the plugin fully backwards compatible; legacy renderer scripts
+  are treated as `vanilla`
+* The framework selection is part of the plugin fingerprint, so changing it reloads
+  the plugin on the next rescan
+
+See [UI Integration](09-UI.md) for the adapter lifecycle and cleanup rules.
+
+---
+
 ## webSessionOrigins
 
 Required when a plugin requests `web-session`, `web-session-media` or `encrypted-media`. Lists the exact HTTPS origins the plugin's isolated web session may load.
@@ -300,7 +350,7 @@ Validation includes:
 * Known capabilities and their prerequisites
 * `webSessionOrigins` for web-session capabilities
 
-Plugins with invalid manifests are rejected. Changes to `permissions`, `capabilities` or `webSessionOrigins` change the plugin fingerprint, so a rescan reloads the plugin with the new rights.
+Plugins with invalid manifests are rejected. Changes to `permissions`, `capabilities`, `webSessionOrigins` or `externalOrigins` change the plugin fingerprint, so a rescan reloads the plugin with the new rights. The legacy wildcard `*` is trust-aware: for plugins outside the application bundle it no longer grants `player`, `media-control`, `settings`, `network`, `history` or `external-links` without an explicit user consent (see [Capabilities](13-Capabilities.md#wildcard-compatibility-)).
 
 ---
 

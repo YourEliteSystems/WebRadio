@@ -1,5 +1,4 @@
 const { ipcMain, BrowserWindow, shell } = require("electron");
-const path = require("path");
 const fs = require("fs");
 
 const SettingsManager = require("../storage/SettingsManager");
@@ -8,21 +7,111 @@ const ThemeLoader = require("../themes/ThemeLoader");
 const eventBus = require("../eventBus");
 const LogManager = require("../diagnostics/logging/LogManager");
 const LocalizationService = require("../localization/LocalizationService");
+const { isSettingsSender, isTrustedAppSender } = require("./ipcTrust");
 
 const logger = LogManager.getLogger("ThemeHandlers");
 
-function registerThemeHandlers(windowManager) {
+let themesChangedListener = null;
+
+function broadcastToWindows(channel, payload) {
+  try {
+    BrowserWindow.getAllWindows().forEach((win) => {
+      if (!win.isDestroyed()) {
+        win.webContents.send(channel, payload);
+      }
+    });
+  } catch (err) {
+    logger.warn(`Konnte ${channel} nicht broadcasten: ${err.message}`);
+  }
+}
+
+function resolveThemeCssForActive(themeId) {
+  if (!ThemeManager.isInitialized()) {
+    return { themeId, css: "", usingFallback: false, scssError: null };
+  }
+
+  const target = ThemeManager.hasTheme(themeId) ? ThemeManager.getTheme(themeId) : null;
+  if (target && ThemeManager.isThemeUsable(target)) {
+    return {
+      themeId: target.id,
+      css: target.css,
+      usingFallback: Boolean(target.usingFallback),
+      scssError: target.scssError || null
+    };
+  }
+
+  const fallback = ThemeManager.getFallbackTheme(themeId);
+  if (fallback && ThemeManager.isThemeUsable(fallback)) {
+    logger.warn(`Theme "${themeId}" nicht verfügbar oder fehlerhaft, verwende Fallback "${fallback.id}".`);
+    return {
+      themeId: fallback.id,
+      css: fallback.css,
+      usingFallback: true,
+      scssError: target?.scssError || null
+    };
+  }
+
+  return { themeId, css: "", usingFallback: false, scssError: target?.scssError || null };
+}
+
+function registerThemeHandlers(_windowManager) {
   const getUserThemesPath = () => {
     return ThemeLoader.getUserThemesPath();
   };
 
-  ipcMain.handle("theme:get", async () => {
-    // ThemeManager verwenden für zentrale Theme-Verwaltung
+  // Dev-mode hot reload: broadcast themes:changed and refresh active theme if changed
+  if (themesChangedListener) {
+    eventBus.off("themes:changed", themesChangedListener);
+  }
+  themesChangedListener = (result) => {
+    broadcastToWindows("themes:changed", result);
+
+    const activeId = SettingsManager.get()?.theme || "default";
+    // Nicht nur geänderte, sondern auch entfernte oder deaktivierte Themes
+    // müssen den aktiven Style sofort ersetzen – sonst bleibt bis zum Neustart
+    // ein Verweis auf eine nicht mehr vorhandene CSS-Datei aktiv.
+    const activeInvalidated = ["changed", "removed", "disabled"].some(
+      (key) => Array.isArray(result?.[key]) && result[key].includes(activeId)
+    );
+
+    if (activeInvalidated) {
+      const resolved = resolveThemeCssForActive(activeId);
+
+      const activeTheme = ThemeManager.hasTheme(activeId) ? ThemeManager.getTheme(activeId) : null;
+      const fallbackSelected = Boolean(
+        resolved.themeId &&
+        (resolved.themeId !== activeId || !ThemeManager.isThemeUsable(activeTheme))
+      );
+
+      if (fallbackSelected) {
+        try {
+          SettingsManager.update({ theme: resolved.themeId });
+        } catch (err) {
+          logger.warn(`Fallback-Theme konnte nicht gespeichert werden: ${err.message}`);
+        }
+
+        // The fallback path must notify plugin hooks exactly like the normal
+        // theme:setActive path. Without this, plugins kept the old theme state
+        // after their active theme was disabled or removed.
+        eventBus.emit("themechange", { theme: resolved.themeId });
+      }
+
+      broadcastToWindows("theme:changed", {
+        themeId: resolved.themeId,
+        css: resolved.css,
+        usingFallback: resolved.usingFallback,
+        scssError: resolved.scssError,
+        cacheBuster: Date.now()
+      });
+    }
+  };
+  eventBus.on("themes:changed", themesChangedListener);
+
+  ipcMain.handle("theme:get", async (event) => {
+    if (!isTrustedAppSender(event)) return [];
     if (ThemeManager.isInitialized()) {
       const themes = ThemeManager.getThemes();
-      return themes.map(t => {
-        // Theme-Metadaten werden über die zentrale Localization API
-        // lokalisiert; es wird ausschließlich Datenmaterial verwendet.
+      return themes.map((t) => {
         const meta = LocalizationService.getThemeMetadata(t.id, {
           name: t.name,
           description: t.description || ""
@@ -32,98 +121,78 @@ function registerThemeHandlers(windowManager) {
           name: meta.name,
           description: meta.description,
           css: t.css,
-          source: t.source
+          source: t.source,
+          broken: Boolean(t.broken),
+          usingFallback: Boolean(t.usingFallback),
+          degraded: Boolean(t.scssError && t.usingFallback),
+          ...(t.scssError ? { scssError: t.scssError } : {})
         };
       });
     }
 
-    // Fallback: Direkt aus Dateisystem laden (für Abwärtskompatibilität)
     const themesPath = ThemeLoader.getBuiltinThemesPath();
-    if (!fs.existsSync(themesPath)) {
+    if (!themesPath || !fs.existsSync(themesPath)) {
       return [];
     }
 
-    const folders = fs.readdirSync(themesPath, {
-      withFileTypes: true
+    return ThemeLoader.scanDirectory(themesPath, "builtin").map((t) => {
+      const meta = LocalizationService.getThemeMetadata(t.id, {
+        name: t.name,
+        description: t.description || ""
+      });
+      return {
+        id: t.id,
+        name: meta.name,
+        description: meta.description,
+        css: t.css,
+        source: "builtin"
+      };
     });
+  });
 
-    const themes = [];
+  ipcMain.handle("theme:getActive", (event) => {
+    if (!isTrustedAppSender(event)) return "";
+    const stored = SettingsManager.get()?.theme || "";
+    if (!ThemeManager.isInitialized()) return stored;
+    const resolved = ThemeManager.resolveActiveTheme(stored);
+    return resolved.themeId || stored;
+  });
 
-    for (const folder of folders) {
-      if (!folder.isDirectory()) continue;
-
-      const themeJsonPath = path.join(themesPath, folder.name, "theme.json");
-      if (!fs.existsSync(themeJsonPath)) continue;
-
-      try {
-        const data = JSON.parse(fs.readFileSync(themeJsonPath, "utf8"));
-        const cssAbsPath = path.join(themesPath, folder.name, data.css);
-
-        const meta = LocalizationService.getThemeMetadata(folder.name, {
-          name: data.name,
-          description: data.description || ""
-        });
-
-        themes.push({
-          id: folder.name,
-          name: meta.name,
-          description: meta.description,
-          css: cssAbsPath,
-          source: "builtin"
-        });
-      } catch (err) {
-        logger.error(`Theme konnte nicht geladen werden: ${folder.name}`, err);
-      }
+  ipcMain.handle("theme:setActive", (event, themeId) => {
+    if (!isTrustedAppSender(event)) return false;
+    if (typeof themeId !== "string" || themeId.trim().length === 0) {
+      return false;
     }
 
-    return themes;
-  });
+    // Unbekannte Themes nicht persistieren: sonst bleibt ein ungültiger Wert in
+    // den Einstellungen, während die Anzeige still auf das Default-Theme fällt.
+    if (ThemeManager.isInitialized() && !ThemeManager.hasTheme(themeId)) {
+      logger.warn(`Theme "${themeId}" ist nicht registriert; Aktivierung abgelehnt.`);
+      return false;
+    }
 
-  ipcMain.handle("theme:getActive", () => {
-    return SettingsManager.get()?.theme || "";
-  });
+    const resolved = resolveThemeCssForActive(themeId);
+    const effectiveThemeId = resolved.themeId || themeId;
 
-  ipcMain.handle("theme:setActive", (_, themeId) => {
-    // Theme in Settings speichern
-    SettingsManager.update({ theme: themeId });
+    SettingsManager.update({ theme: effectiveThemeId });
 
-    // EventBus Event für Core-Systeme
     eventBus.emit("themechange", {
-      theme: themeId
+      theme: effectiveThemeId
     });
 
-    // CSS-Pfad ermitteln
-    let cssPath = "";
-    if (ThemeManager.isInitialized() && ThemeManager.hasTheme(themeId)) {
-      cssPath = ThemeManager.getTheme(themeId).css;
-    }
-
-    // Broadcast an alle Renderer-Fenster
-    const payload = {
-      themeId,
-      css: cssPath
-    };
-
-    BrowserWindow.getAllWindows().forEach(win => {
-      if (!win.isDestroyed()) {
-        win.webContents.send("theme:changed", payload);
-      }
+    broadcastToWindows("theme:changed", {
+      themeId: effectiveThemeId,
+      css: resolved.css,
+      usingFallback: resolved.usingFallback,
+      scssError: resolved.scssError,
+      cacheBuster: Date.now()
     });
 
     return true;
   });
 
-  /**
-   * Globaler Theme-Rescan.
-   *
-   * Request:  theme:reload
-   * Broadcast: themes:changed
-   *
-   * Analog zu plugins:reload - scannt Built-in und User-Theme-Verzeichnisse
-   * und liefert ein strukturiertes Ergebnis mit added/removed/changed/
-   * unchanged/errors-Listen.
-   */
-  ipcMain.handle("theme:reload", () => {
+  ipcMain.handle("theme:reload", (event) => {
+    if (!isSettingsSender(event)) return { success: false, error: "permission-denied" };
     let result;
     try {
       result = ThemeManager.reloadThemes();
@@ -137,31 +206,16 @@ function registerThemeHandlers(windowManager) {
         unchanged: [],
         errors: [{ id: "*", error: err.message }]
       };
-    }
-
-    // Broadcast an alle Renderer-Fenster
-    try {
-      BrowserWindow.getAllWindows().forEach(win => {
-        if (!win.isDestroyed()) {
-          win.webContents.send("themes:changed", result);
-        }
-      });
-    } catch (broadcastErr) {
-      logger.warn(`Konnte themes:changed nicht broadcasten: ${broadcastErr.message}`);
+      broadcastToWindows("themes:changed", result);
     }
 
     return result;
   });
 
-  /**
-   * User-Theme-Ordner öffnen.
-   *
-   * Analog zu Plugin-Ordner öffnen.
-   */
-  ipcMain.handle("theme:openFolder", () => {
+  ipcMain.handle("theme:openFolder", (event) => {
+    if (!isSettingsSender(event)) return { success: false, error: "permission-denied" };
     const userThemesPath = getUserThemesPath();
 
-    // Ordner erstellen, falls nicht vorhanden
     if (!fs.existsSync(userThemesPath)) {
       try {
         fs.mkdirSync(userThemesPath, { recursive: true });
@@ -172,7 +226,6 @@ function registerThemeHandlers(windowManager) {
       }
     }
 
-    // Ordner im Explorer öffnen
     try {
       shell.openPath(userThemesPath);
       return { success: true };
@@ -181,7 +234,6 @@ function registerThemeHandlers(windowManager) {
       return { success: false, error: err.message };
     }
   });
-
 }
 
 module.exports = registerThemeHandlers;

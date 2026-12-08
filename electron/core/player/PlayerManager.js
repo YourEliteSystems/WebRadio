@@ -4,6 +4,29 @@ const LogManager = require("../diagnostics/logging/LogManager");
 
 const logger = LogManager.getLogger("PlayerManager");
 
+const CORE_PROVIDER_OWNER = "core";
+const PROVIDER_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+
+function normalizeProviderId(id) {
+  if (typeof id !== "string") return null;
+  const trimmed = id.trim();
+  if (!PROVIDER_ID_REGEX.test(trimmed)) return null;
+  return trimmed;
+}
+
+function normalizeProviderOwner(owner) {
+  if (typeof owner !== "string" || owner.trim().length === 0) {
+    return CORE_PROVIDER_OWNER;
+  }
+  return owner.trim();
+}
+
+function ownershipError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
 /**
  * Mögliche Player-Zustände.
  * Serialisierbar, stabil – andere Komponenten dürfen gegen diese Werte prüfen.
@@ -73,6 +96,9 @@ class PlayerManager {
     /** @type {Map<string, object>} */
     this.providers = new Map();
 
+    /** @type {Map<string, string>} */
+    this.providerOwners = new Map();
+
     /** @type {string|null} */
     this.activeProviderId = null;
 
@@ -94,23 +120,49 @@ class PlayerManager {
    * @param {object} provider  Objekt mit play/pause/stop/setVolume/getState
    * @returns {object}  Handle mit { unregister() }
    */
-  registerProvider(id, provider) {
-    if (!id || typeof id !== "string") {
-      throw new Error("[PlayerManager] registerProvider: id muss ein nicht-leerer String sein.");
+  registerProvider(id, provider, options = {}) {
+    const providerId = normalizeProviderId(id);
+    if (!providerId) {
+      throw new Error("[PlayerManager] registerProvider: id muss ein gültiger, nicht-leerer String sein.");
     }
     if (!provider || typeof provider !== "object") {
-      throw new Error(`[PlayerManager] registerProvider(${id}): provider muss ein Objekt sein.`);
+      throw new Error(`[PlayerManager] registerProvider(${providerId}): provider muss ein Objekt sein.`);
     }
 
-    if (this.providers.has(id)) {
-      logger.warn(`Provider bereits registriert, wird überschrieben: ${id}`);
+    const owner = normalizeProviderOwner(options && options.owner);
+
+    if (this.providers.has(providerId)) {
+      const existingOwner = this.providerOwners.get(providerId) || CORE_PROVIDER_OWNER;
+      if (existingOwner !== owner) {
+        if (existingOwner === CORE_PROVIDER_OWNER) {
+          throw ownershipError(
+            "PROVIDER_OWNED_BY_CORE",
+            `[PlayerManager] Provider "${providerId}" gehört zum Core und darf nicht von "${owner}" überschrieben werden.`
+          );
+        }
+        if (owner !== CORE_PROVIDER_OWNER) {
+          throw ownershipError(
+            "PROVIDER_OWNED_BY_OTHER",
+            `[PlayerManager] Provider "${providerId}" gehört bereits zu "${existingOwner}".`
+          );
+        }
+      }
+
+      // A replaced active provider must not keep playing in the background.
+      if (this.activeProviderId === providerId) {
+        this._safeProviderCall(providerId, "stop");
+        this.activeProviderId = null;
+        this._setState(createDefaultState());
+      }
+      logger.warn(`Provider ersetzt: ${providerId} (${existingOwner} → ${owner})`);
     }
 
-    this.providers.set(id, provider);
-    logger.info(`Provider registriert: ${id}`);
+    this.providers.set(providerId, provider);
+    this.providerOwners.set(providerId, owner);
+    logger.info(`Provider registriert: ${providerId} (owner=${owner})`);
 
     return {
-      unregister: () => this.unregisterProvider(id)
+      unregister: () => this.unregisterProvider(providerId, { owner })
     };
   }
 
@@ -118,29 +170,54 @@ class PlayerManager {
    * Entfernt einen Provider. Stoppt ihn zuerst, falls er aktiv ist.
    * @param {string} id
    */
-  unregisterProvider(id) {
-    if (!this.providers.has(id)) {
+  unregisterProvider(id, options = {}) {
+    const providerId = normalizeProviderId(id);
+    if (!providerId || !this.providers.has(providerId)) {
       logger.warn(`unregisterProvider: unbekannter Provider: ${id}`);
-      return;
+      return false;
     }
 
-    if (this.activeProviderId === id) {
-      this._safeProviderCall(id, "stop");
+    const owner = normalizeProviderOwner(options && options.owner);
+    const existingOwner = this.providerOwners.get(providerId) || CORE_PROVIDER_OWNER;
+    if (existingOwner !== owner && owner !== CORE_PROVIDER_OWNER) {
+      throw ownershipError(
+        "PROVIDER_OWNED_BY_OTHER",
+        `[PlayerManager] Provider "${providerId}" gehört zu "${existingOwner}" und darf nicht von "${owner}" entfernt werden.`
+      );
+    }
+
+    if (this.activeProviderId === providerId) {
+      this._safeProviderCall(providerId, "stop");
       this.activeProviderId = null;
       this._setState(createDefaultState());
     }
 
-    this.providers.delete(id);
-    logger.info(`Provider entfernt: ${id}`);
+    this.providers.delete(providerId);
+    this.providerOwners.delete(providerId);
+    logger.info(`Provider entfernt: ${providerId}`);
+    return true;
   }
 
   /**
    * Aktiviert einen Provider. Der bisherige aktive Provider wird gestoppt.
    * @param {string} id
    */
-  setActiveProvider(id) {
+  setActiveProvider(id, options = {}) {
     if (!this.providers.has(id)) {
       throw new Error(`[PlayerManager] setActiveProvider: Provider "${id}" nicht registriert.`);
+    }
+
+    // Ownership: ein Plugin darf ausschließlich seinen eigenen Provider
+    // aktivieren. Core-Aufrufer (ohne Owner bzw. mit Core-Owner) bleiben
+    // berechtigt. Ohne diese Prüfung konnte jedes Plugin mit der
+    // `player`-Berechtigung fremde oder Core-Provider übernehmen.
+    const owner = normalizeProviderOwner(options && options.owner);
+    const providerOwner = this.providerOwners.get(id) || CORE_PROVIDER_OWNER;
+    if (owner !== CORE_PROVIDER_OWNER && providerOwner !== owner) {
+      throw ownershipError(
+        providerOwner === CORE_PROVIDER_OWNER ? "PROVIDER_OWNED_BY_CORE" : "PROVIDER_OWNED_BY_OTHER",
+        `[PlayerManager] Provider "${id}" gehört zu "${providerOwner}" und darf nicht von "${owner}" aktiviert werden.`
+      );
     }
 
     if (this.activeProviderId && this.activeProviderId !== id) {
@@ -178,6 +255,18 @@ class PlayerManager {
   getActiveProvider() {
     if (!this.activeProviderId) return null;
     return this.providers.get(this.activeProviderId) || null;
+  }
+
+  /**
+   * Gibt den registrierten Eigentümer eines Providers zurück. Dient der
+   * Diagnose und der Ownership-Prüfung in aufrufenden APIs.
+   * @param {string} id
+   * @returns {string|null}
+   */
+  getProviderOwner(id) {
+    const providerId = normalizeProviderId(id);
+    if (!providerId) return null;
+    return this.providerOwners.get(providerId) || null;
   }
 
   // ─────────────────────────────────────────────
@@ -431,10 +520,18 @@ class PlayerManager {
    * @param {string} providerId  ID des meldenden Providers
    * @param {object} partialState  Teilweiser State (state, title, artist, artwork, source)
    */
-  updateProviderState(providerId, partialState) {
+  updateProviderState(providerId, partialState, options = {}) {
     if (providerId !== this.activeProviderId) {
       logger.warn(`updateProviderState: Provider "${providerId}" ist nicht aktiv, State ignoriert.`);
       return;
+    }
+
+    if (options && typeof options.owner === "string" && options.owner.trim().length > 0) {
+      const existingOwner = this.providerOwners.get(providerId) || CORE_PROVIDER_OWNER;
+      if (existingOwner !== normalizeProviderOwner(options.owner)) {
+        logger.warn(`updateProviderState: Owner-Mismatch für "${providerId}", State ignoriert.`);
+        return;
+      }
     }
 
     const next = {
@@ -515,5 +612,7 @@ class PlayerManager {
 
 module.exports = new PlayerManager();
 module.exports.PlayerManager = PlayerManager;
+module.exports.CORE_PROVIDER_OWNER = CORE_PROVIDER_OWNER;
+module.exports.normalizeProviderId = normalizeProviderId;
 module.exports.PLAYER_STATES = PLAYER_STATES;
 module.exports.DEFAULT_CAPABILITIES = DEFAULT_CAPABILITIES;

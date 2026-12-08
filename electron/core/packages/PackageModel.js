@@ -2,6 +2,7 @@
 
 const path = require("path");
 const fs = require("fs");
+const { isValidId, RESERVED_PACKAGE_IDS, ID_REGEX } = require("./packageId");
 const CapabilityRegistry = require("../plugins/CapabilityRegistry");
 const PluginPermissions = require("../plugins/PluginPermissions");
 const LogManager = require("../diagnostics/logging/LogManager");
@@ -27,14 +28,7 @@ const PACKAGE_TARGETS = Object.freeze({
   theme: "themes"
 });
 
-const ID_REGEX = /^[a-z0-9-_]+$/i;
 
-function isValidId(id) {
-  if (typeof id !== "string" || id.trim().length === 0) {
-    return false;
-  }
-  return ID_REGEX.test(id.trim());
-}
 
 function normalizeId(id) {
   if (typeof id !== "string") return null;
@@ -75,6 +69,30 @@ function readLocalJsonFile(filePath) {
   } catch {
     return null;
   }
+}
+
+/**
+ * install.json darf nur auf eine Manifest-Datei innerhalb des Paketordners
+ * verweisen. Ohne diese Prüfung würde ein präpariertes install.json beim
+ * Lesen des Manifests aus dem Paketverzeichnis ausbrechen (Path Traversal).
+ */
+function isSafeManifestReference(name) {
+  if (typeof name !== "string") {
+    return false;
+  }
+  const trimmed = name.trim();
+  if (trimmed.length === 0 || trimmed.includes("\0")) {
+    return false;
+  }
+  if (
+    path.isAbsolute(trimmed) ||
+    /^[A-Za-z]:/.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\")
+  ) {
+    return false;
+  }
+  return !trimmed.split(/[\\/]+/).includes("..");
 }
 
 function readPluginManifest(pluginDir) {
@@ -140,6 +158,8 @@ function validateInstallManifest(installManifest) {
 
   if (!installManifest.manifest || typeof installManifest.manifest !== "string") {
     errors.push("install.json must specify a 'manifest' file");
+  } else if (!isSafeManifestReference(installManifest.manifest)) {
+    errors.push("install.json manifest path must be a safe relative path");
   }
 
   if (installManifest.installation && typeof installManifest.installation === "object") {
@@ -162,7 +182,7 @@ function getTargetDirectoryForType(type) {
   return PACKAGE_TARGETS[type];
 }
 
-function normalizePluginManifest(manifest, dirName) {
+function normalizePluginManifest(manifest, _dirName) {
   if (!manifest || typeof manifest !== "object" || manifest === null) {
     return null;
   }
@@ -196,6 +216,8 @@ function normalizePluginManifest(manifest, dirName) {
     ? [...manifest.webSessionOrigins]
     : undefined;
 
+  const ui = normalizePluginUi(manifest.ui);
+
   const optionalFields = {
     author: typeof manifest.author === "string" ? manifest.author.trim() : "",
     description: typeof manifest.description === "string" ? manifest.description.trim() : "",
@@ -216,17 +238,42 @@ function normalizePluginManifest(manifest, dirName) {
     renderer,
     permissions,
     capabilities,
+    ...(ui !== undefined ? { ui } : {}),
     ...(webSessionOrigins ? { webSessionOrigins } : {}),
     ...optionalFields
   };
 }
 
-function normalizeThemeManifest(manifest, dirName) {
+function normalizePluginUi(ui) {
+  if (ui === undefined || ui === null) return undefined;
+  if (typeof ui === "string") {
+    const framework = ui.trim().toLowerCase();
+    return framework ? { framework } : undefined;
+  }
+  if (typeof ui === "object" && !Array.isArray(ui)) {
+    const normalized = {};
+    if (typeof ui.framework === "string" && ui.framework.trim().length > 0) {
+      normalized.framework = ui.framework.trim().toLowerCase();
+    } else if (typeof ui.type === "string" && ui.type.trim().length > 0) {
+      normalized.framework = ui.type.trim().toLowerCase();
+    }
+    if (typeof ui.entry === "string" && ui.entry.trim().length > 0) {
+      normalized.entry = ui.entry.trim();
+    }
+    if (Array.isArray(ui.slots)) {
+      normalized.slots = ui.slots.filter((s) => typeof s === "string" && s.trim().length > 0).map((s) => s.trim());
+    }
+    return Object.keys(normalized).length > 0 ? normalized : {};
+  }
+  return ui;
+}
+
+function normalizeThemeManifest(manifest, _dirName) {
   if (!manifest || typeof manifest !== "object" || manifest === null) {
     return null;
   }
 
-  const id = normalizeId(manifest.id || manifest.ID || dirName);
+  const id = normalizeId(manifest.id || manifest.ID || _dirName);
   if (!id) return null;
 
   const name = normalizeName(manifest.name || manifest.Name || id);
@@ -235,9 +282,32 @@ function normalizeThemeManifest(manifest, dirName) {
   const version = normalizeVersion(manifest.version || manifest.Version || "1.0.0");
   if (!version) return null;
 
-  const css = typeof manifest.css === "string" && manifest.css.trim().length > 0
-    ? manifest.css.trim()
-    : "style.css";
+  // Support both legacy "css" field and new "styles" configuration
+  let css = "style.css";
+  let styles = null;
+
+  const hasLegacyCss = typeof manifest.css === "string" && manifest.css.trim().length > 0;
+  if (hasLegacyCss) {
+    css = manifest.css.trim();
+  }
+
+  if (manifest.styles !== undefined && manifest.styles !== null) {
+    if (typeof manifest.styles === "object" && !Array.isArray(manifest.styles)) {
+      const entry = typeof manifest.styles.entry === "string" && manifest.styles.entry.trim().length > 0
+        ? manifest.styles.entry.trim()
+        : null;
+      styles = { entry };
+      if (!hasLegacyCss && entry) {
+        css = entry;
+      }
+    } else {
+      styles = manifest.styles;
+    }
+  }
+
+  const tokens = (manifest.tokens && typeof manifest.tokens === "object" && !Array.isArray(manifest.tokens))
+    ? { ...manifest.tokens }
+    : undefined;
 
   const optionalFields = {
     author: typeof manifest.author === "string" ? manifest.author.trim() : "",
@@ -251,6 +321,8 @@ function normalizeThemeManifest(manifest, dirName) {
     version,
     type: PACKAGE_TYPES.theme,
     css,
+    styles,
+    ...(tokens ? { tokens } : {}),
     ...optionalFields
   };
 }
@@ -313,7 +385,7 @@ function detectPackageType(dirPath) {
     if (manifest.main) {
       return { type: PACKAGE_TYPES.plugin, source: WEBRADIO_MANIFEST_NAME };
     }
-    if (manifest.css) {
+    if (manifest.css || manifest.styles) {
       return { type: PACKAGE_TYPES.theme, source: WEBRADIO_MANIFEST_NAME };
     }
   }
@@ -427,8 +499,19 @@ function createPackageFromDirectory(dirPath, type, options = {}) {
   };
 }
 
+function resolveRuntimeEnabledAfterPackageAction(pkg, action) {
+  if (!pkg || typeof pkg !== "object") return false;
+  if (action === "enabled") return true;
+  if (action === "disabled" || action === "removed") return false;
+  // installed and updated preserve the package's persisted enabled flag.
+  return pkg.enabled !== false;
+}
+
 module.exports = {
   PACKAGE_TYPES,
+  ID_REGEX,
+  RESERVED_PACKAGE_IDS,
+  resolveRuntimeEnabledAfterPackageAction,
   KNOWN_PACKAGE_TYPES,
   LEGACY_PLUGIN_MANIFEST_NAMES,
   LEGACY_THEME_MANIFEST_NAME,
@@ -437,6 +520,7 @@ module.exports = {
   INSTALL_SCHEMA_VERSION,
   PACKAGE_TARGETS,
   isValidId,
+  isSafeManifestReference,
   normalizeId,
   normalizeName,
   normalizeVersion,

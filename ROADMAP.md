@@ -29,13 +29,13 @@ The project's primary goals are:
 Current Version
 
 ```text
-v1.0.7-alpha.5
+v1.0.8-rc.1
 ```
 
 Current Release Stage
 
 ```text
-Alpha
+Release Candidate (Beta.2)
 ```
 
 Project Status
@@ -48,7 +48,7 @@ Active Development
 
 # Current Milestone
 
-## Version 1.0.7 (alpha)
+## Version 1.0.8 (Beta.2 Release Candidate)
 
 Implemented in the current development line:
 
@@ -60,6 +60,7 @@ Implemented in the current development line:
 * Theme System (ThemeManager, ThemeLoader, ThemeValidator, built-in and user themes)
 * Diagnostics (BootupDiagnostics, crash reports, logging)
 * Plugin SDK, Theme SDK and API Reference documentation
+* **Plugin Isolation (Beta.2):** sandboxed `WebContentsView` per renderer plugin, utility-process host for main plugins, central identity/capability broker, per-plugin CSP and network origin policy, token/view-origin binding, attack and Electron integration tests
 
 Still in progress:
 
@@ -69,12 +70,12 @@ Still in progress:
 Status:
 
 ```text
-████████████████░░░░ 80%
+█████████████████░░░ 90%
 ```
 
 ---
 
-# Explicitly Not Implemented (v1.0.7-alpha.5)
+# Explicitly Not Implemented (v1.0.8-rc.1)
 
 The following features are **not** part of the current release. The Capability System is designed as the foundation for them, but the features themselves do not exist yet:
 

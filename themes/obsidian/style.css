@@ -1,0 +1,46 @@
+:root {
+  /* Obsidian Theme - Dunkles Graphit mit Cyan-Akzenten */
+
+  /* Background Colors */
+  --bg-main: #1a1a1a;
+  --bg-sidebar: rgba(26, 26, 26, 0.85);
+  --bg-card: rgba(35, 35, 35, 0.7);
+  --bg-card-hover: rgba(50, 50, 50, 0.85);
+
+  /* Titlebar */
+  --titlebar-bg: #141414;
+
+  /* Text Colors */
+  --text-main: #e5e5e5;
+  --text-muted: #9ca3af;
+
+  /* Plugin View Fallbacks */
+  --bg: #1a1a1a;
+  --text: #e5e5e5;
+
+  /* Accent Colors - Cyan */
+  --accent-color: #06b6d4;
+  --accent-hover: #0891b2;
+  --accent-glow: rgba(6, 182, 212, 0.4);
+
+  /* Border Colors */
+  --border-color: rgba(255, 255, 255, 0.08);
+  --glass-border: 1px solid rgba(255, 255, 255, 0.08);
+
+  /* Release Channel Colors */
+  --release-alpha: #ef4444;
+  --release-beta: #f59e0b;
+  --release-rc: #8b5cf6;
+  --release-stable: #22c55e;
+
+  /* Shadows */
+  --shadow-sm: 0 4px 6px -1px rgba(0, 0, 0, 0.3), 0 2px 4px -1px rgba(0, 0, 0, 0.15);
+  --shadow-glow: 0 0 15px rgba(6, 182, 212, 0.3);
+
+  /* Transition */
+  --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Additional Variables */
+  --font-family: 'Inter', system-ui, sans-serif;
+  --channel-icon-color: #06b6d4;
+}

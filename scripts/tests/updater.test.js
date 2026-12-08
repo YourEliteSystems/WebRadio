@@ -83,6 +83,13 @@ require.cache["electron-stub"] = {
     }
 };
 
+// Privilegierte Updater-Mutatoren akzeptieren nur das echte Settings-Fenster.
+// Die Tests modellieren diesen vertrauenswürdigen Sender explizit (id 77), statt
+// die Sicherheitsgrenze mit einem anonymen {} zu umgehen.
+const ipcTrust = require("../../electron/core/ipc/ipcTrust");
+ipcTrust.setSettingsSenderIdForTests(77);
+const trustedEvent = () => ({ sender: { id: 77 } });
+
 // Stub für electron-updater: ein fakeAutoUpdater, der vollständig
 // deterministisch konfigurierbar ist.
 function makeFakeAutoUpdater() {
@@ -1011,7 +1018,7 @@ test("updates:set-channel mit ungültigem Wert -> error", async () => {
     }
     require("../../electron/core/ipc/updaterHandlers")();
     const handler = fakeIpcMain._handlers.get("updates:set-channel");
-    const res = await handler({}, "invalid");
+    const res = await handler(trustedEvent(), "invalid");
     assert.strictEqual(res.ok, false);
     assert.strictEqual(res.error.code, "INVALID_CHANNEL");
 });
@@ -1058,7 +1065,7 @@ test("updates:check gibt strukturiertes Result zurück", async () => {
         }
     };
     const handler = fakeIpcMain._handlers.get("updates:check");
-    const res = await handler({});
+    const res = await handler(trustedEvent());
     assert.strictEqual(res.ok, true);
     // State nach Aufruf
     const state = fresh.getState();
@@ -1067,6 +1074,25 @@ test("updates:check gibt strukturiertes Result zurück", async () => {
     // res.result ist strukturiert
     assert.strictEqual(res.result.status, "available");
     assert.strictEqual(res.result.version, "1.0.7");
+});
+
+test("Legacy updater:check/install lehnt unberechtigte Sender ab", async () => {
+    for (const key of Object.keys(require.cache)) {
+        if (key.includes(path.join("electron", "core", "ipc", "updaterHandlers"))
+            || key.includes(path.join("electron", "core", "updates"))) {
+            delete require.cache[key];
+        }
+    }
+    require("../../electron/core/ipc/updaterHandlers")();
+    const checkH = fakeIpcMain._handlers.get("updater:check");
+    const installH = fakeIpcMain._handlers.get("updater:install");
+    assert.ok(checkH && installH);
+
+    for (const [handler, args] of [[checkH, []], [installH, []]]) {
+        const res = await handler({ sender: { id: 999 } }, ...args);
+        assert.strictEqual(res.ok, false);
+        assert.strictEqual(res.error.code, "UPDATER_PERMISSION_DENIED");
+    }
 });
 
 test("Legacy app:version funktioniert", () => {
@@ -1098,7 +1124,7 @@ test("updates:get-auto-check und updates:set-auto-check funktionieren", async ()
     const r1 = await getH({});
     assert.strictEqual(r1.ok, true);
     assert.strictEqual(r1.enabled, true);
-    const r2 = await setH({}, false);
+    const r2 = await setH(trustedEvent(), false);
     assert.strictEqual(r2.ok, true);
     assert.strictEqual(r2.enabled, false);
     const r3 = await getH({});
@@ -1119,7 +1145,7 @@ test("updates:dismiss-later funktioniert über IPC", async () => {
     fresh._setStatus("available");
     const dismissH = fakeIpcMain._handlers.get("updates:dismiss-later");
     assert.ok(dismissH);
-    const res = await dismissH({});
+    const res = await dismissH(trustedEvent());
     assert.strictEqual(res.ok, true);
     assert.strictEqual(res.state.status, "idle");
     assert.strictEqual(res.state.lastNotifiedVersion, "1.0.8");
@@ -1186,16 +1212,16 @@ test("updates:set-channel lehnt Nicht-String, Objekt- und Pfad-Injections ab", a
     const setHandler = fakeIpcMain._handlers.get("updates:set-channel");
 
     // Nicht-String
-    const numRes = await setHandler({}, 123);
+    const numRes = await setHandler(trustedEvent(), 123);
     assert.strictEqual(numRes.ok, false);
     assert.strictEqual(numRes.error.code, "INVALID_CHANNEL");
 
     // Objekt-Injection
-    const objRes = await setHandler({}, { channel: "alpha" });
+    const objRes = await setHandler(trustedEvent(), { channel: "alpha" });
     assert.strictEqual(objRes.ok, false);
 
     // Path traversal / Injection
-    const pathRes = await setHandler({}, "../../etc/passwd");
+    const pathRes = await setHandler(trustedEvent(), "../../etc/passwd");
     assert.strictEqual(pathRes.ok, false);
 });
 
@@ -1334,7 +1360,7 @@ test("updates:set-channel behält bei ungültigem Wert den vorherigen Channel", 
     fresh.setChannel("stable");
 
     const setHandler = fakeIpcMain._handlers.get("updates:set-channel");
-    const res = await setHandler({}, "beta-latest");
+    const res = await setHandler(trustedEvent(), "beta-latest");
     assert.strictEqual(res.ok, false);
     assert.strictEqual(res.channel, "stable",
         "vorherige gültige Einstellung bleibt aktiv");

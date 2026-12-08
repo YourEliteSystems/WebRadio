@@ -1,0 +1,14 @@
+{
+  "id": "amethyst",
+  "name": "Amethyst",
+  "version": "1.0.0",
+  "author": "WebRadio",
+  "description": "Dunkle Violetttöne mit eleganten helleren Akzenten.",
+  "css": "style.css",
+  "keywords": [
+    "dark",
+    "purple",
+    "amethyst",
+    "elegant"
+  ]
+}

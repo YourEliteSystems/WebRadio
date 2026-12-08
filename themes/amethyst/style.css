@@ -1,0 +1,46 @@
+:root {
+  /* Amethyst Theme - Dunkle Violetttöne mit eleganten Akzenten */
+
+  /* Background Colors */
+  --bg-main: #2d1b4e;
+  --bg-sidebar: rgba(45, 27, 78, 0.9);
+  --bg-card: rgba(61, 43, 94, 0.75);
+  --bg-card-hover: rgba(83, 59, 120, 0.85);
+
+  /* Titlebar */
+  --titlebar-bg: #1f1336;
+
+  /* Text Colors */
+  --text-main: #f3e8ff;
+  --text-muted: #c4b5fd;
+
+  /* Plugin View Fallbacks */
+  --bg: #2d1b4e;
+  --text: #f3e8ff;
+
+  /* Accent Colors - Amethyst Purple */
+  --accent-color: #a78bfa;
+  --accent-hover: #8b5cf6;
+  --accent-glow: rgba(167, 139, 250, 0.35);
+
+  /* Border Colors */
+  --border-color: rgba(167, 139, 250, 0.2);
+  --glass-border: 1px solid rgba(167, 139, 250, 0.2);
+
+  /* Release Channel Colors */
+  --release-alpha: #ef4444;
+  --release-beta: #f59e0b;
+  --release-rc: #8b5cf6;
+  --release-stable: #22c55e;
+
+  /* Shadows */
+  --shadow-sm: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -1px rgba(0, 0, 0, 0.2);
+  --shadow-glow: 0 0 15px rgba(167, 139, 250, 0.3);
+
+  /* Transition */
+  --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Additional Variables */
+  --font-family: 'Inter', system-ui, sans-serif;
+  --channel-icon-color: #a78bfa;
+}

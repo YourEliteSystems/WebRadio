@@ -32,8 +32,11 @@ const crypto = require("crypto");
 const { validateCatalog } = require("./CatalogValidator");
 const { validatePluginLocalization } = require("./PluginLocalization");
 const { SUPPORTED_LOCALES } = require("./types");
+const { isValidId } = require("../packages/PackageModel");
 
-const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+// Kept for callers that import the exported pattern; the authoritative check
+// is isValidId(), the same contract used by installation and discovery.
+const PLUGIN_ID_PATTERN = /^[a-z0-9-_]{1,64}$/i;
 const LOCALE_PATTERN = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2})?$/;
 
 function newId() {
@@ -383,7 +386,7 @@ class LocalizationCatalogStore {
   // ─────────────────────────────────────────────
 
   _validateId(id, label) {
-    if (typeof id !== "string" || !PLUGIN_ID_PATTERN.test(id)) {
+    if (!isValidId(id)) {
       return failure("invalid_id", `Ungültige ${label}-ID: ${String(id)}`);
     }
     return { ok: true };
@@ -514,7 +517,7 @@ class LocalizationCatalogStore {
         .readdirSync(dir, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && !entry.name.includes(".staging-") && !entry.name.includes(".backup-"))
         .map((entry) => entry.name)
-        .filter((name) => PLUGIN_ID_PATTERN.test(name))
+        .filter((name) => isValidId(name))
         .sort();
     } catch {
       return [];
