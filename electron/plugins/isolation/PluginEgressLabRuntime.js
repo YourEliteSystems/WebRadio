@@ -83,10 +83,16 @@ function installEgressLoginHandler(appModule, registry, options = {}) {
         callback();
         return;
       }
-      const authenticated = webContents === null || webContents === undefined
+      // Der lokale Asset-Preflight läuft in einem eigenen BrowserWindow
+      // derselben Partition; es ist nicht als Plugin-View gebunden. Die
+      // exakte Asset-Origin (plus HMAC im Proxy) ist deshalb auch für dieses
+      // Fenster zulässig, aber ausschließlich für diese eine Origin.
+      const assetRequest = typeof registry.isAssetRequestForProfile === "function" &&
+        registry.isAssetRequestForProfile(auth.profileId, details?.url) === true;
+      const authenticated = assetRequest || (webContents === null || webContents === undefined
         ? (typeof registry.canAuthenticateProxyRequest === "function" &&
           registry.canAuthenticateProxyRequest(auth.profileId, details) === true)
-        : registry.canAuthenticateWebContents(auth.profileId, webContents);
+        : registry.canAuthenticateWebContents(auth.profileId, webContents));
       if (!authenticated) {
         registry.recordAuthFailure(auth.profileId);
         options.onLogin?.({ authenticated: false, profileId: auth.profileId, port: authInfo.port, webContentsId: webContents?.id ?? null, url: details?.url || null });

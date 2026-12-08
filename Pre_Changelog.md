@@ -1292,3 +1292,152 @@ Externe Plugin-Entwicklerinnen und -Entwickler benötigen auf Read the Docs eine
 
 **Tatsächlicher Umsetzungsstatus**
 Dokumentationsaktualisierung vollständig umgesetzt und mit `mkdocs build --strict` sowie Validator-Checks geprüft. Keine Codeänderungen außerhalb der Dokumentation.
+
+---
+
+## 2026-12-08 – Phase 3/4: Egress-Pflicht, DNS/IP-Pinning, native Windows-AppContainer-Sandbox
+
+**Datum/Uhrzeit:** 2026-12-08, 20:00–20:20 (Europe/Berlin)
+**Handelnder Agent:** Buffy (Freebuff LOCAL)
+**Phase:** 3 (Egress/Plugin-WebSessions) und 4 (OS-Sandbox)
+
+**Ausgangspunkt und Backup**
+- Branch `main`, HEAD `9a2a5d3b4ff3496f56c478825a0eefe3ddf73966`; alle Änderungen uncommitted, keine Commits/Pushes/Merges/Tags/Releases/Deployments.
+- Der offene Backup-Befund ist geklärt: Die eine fehlende Datei ist `renderer/settings.js.backup` (git-tracked, absichtlich entfernt); ihr Inhalt liegt in `HEAD` und in `quarantine/beta2/renderer/settings.js.backup`. Sie wird für die Wiederherstellung nicht benötigt, weil die Löschung gewollt ist.
+- Neues Quell-Backup: `D:\Development\Backups\WebRadio\Phase3-4-Source-20261208-2017-full`; 4491 Einträge, 21 MB, SHA-256 `3524ff47baf7ba7c2155eda3ad2034c749756800be5dccf7e96f7980cf5356ea`, `file-list.txt` und `git-status.txt` liegen bei. Ausgeschlossen wurden nur generierte/ableitbare Bestände (`node_modules`, `.git`, `dist`, `out`, `quarantine`, `logs`, `database`, `*.log`); das ältere vollständige Backup `Egress-Gate-Restrictive-20261207-2250-full` bleibt unverändert.
+- Ein erster Voll-Tar-Versuch (`Phase3-4-Complete-20261208-2010/source.tar.gz`) lief in ein Timeout, ist mit 3,5 GB unvollständig und **nicht** als Backup verwendbar; er wird nicht als Nachweis gezählt.
+
+**Betroffene Dateien (geändert)**
+- `electron/plugins/isolation/PluginEgressRegistry.js`
+- `electron/plugins/isolation/MainPluginHost.js`
+- `electron/plugins/isolation/mainPluginBootstrap.js`
+- `electron/plugins/isolation/PluginWorkerRuntime.js`
+- `native/win-sandbox/WebRadioSandboxLauncher.cs`
+- `native/win-sandbox/bin/WebRadioSandboxLauncher.exe`
+- `scripts/tests/egress-lab.test.js`
+- `scripts/tests/electron-main-sandbox-probe.test.js`
+- `scripts/tests/electron-plugin-isolation.test.js`
+- `scripts/tests/electron-plugin-manager-transport.test.js`
+- `scripts/tests/fixtures/sandbox-os-probe.js`
+- `docs/Main-Plugin-Isolation.md`, `docs/PLUGIN_ISOLATION.md`, `docs/THREAT_MODEL.md`, `docs/WebSession-Egress.md`, `docs/MediaHub-Egress.md`
+- `package.json`
+
+**Neue Dateien**
+- `electron/plugins/isolation/WinSandboxHost.js`
+- `scripts/tests/win-sandbox-host.test.js`
+- `scripts/tests/win-sandbox-bootstrap.test.js`
+- `native/win-sandbox/Prepare-SandboxAcl.ps1`, `native/win-sandbox/Prepare-SandboxAcl.cmd`
+
+**Konkrete Änderungen**
+- **Egress-Pflicht:** `PluginViewHost` verlangt für jede View – Vanilla, React, YouTube, wiederhergestellt – vor dem Laden ein READY-Profil; fehlt es, wird nur die lokale Fehlerseite geladen. `PluginWebSessionManager` lehnt WebSessions ohne Egress mit `EGRESS_REQUIRED` ab. `PluginEgressRegistry` trennt `enabled` und `labMode`; `isEnabled()`/`isLabEnabled()` sind getrennt. Der Asset-Server erhält eine exakte `127.0.0.1:<port>`-Ausnahme; im Lab wird der Asset-Origin direkt gebypasst, im Normalbetrieb läuft er durch den Proxy (`<-loopback>`), damit keine pauschale Loopback-Ausnahme entsteht.
+- **DNS/IP-Pinning:** Der Proxy löst A/AAAA/CNAME vollständig auf, blockiert private/reservierte Netze und IPv4-mapped IPv6, verbindet den Socket mit der geprüften numerischen IP und setzt SNI auf den ursprünglichen Hostnamen; Redirects werden neu geprüft. Ein Test mit totem Proxy belegt: keine DIRECT-Verbindung.
+- **Native Windows-Sandbox:** Neuer C#-Launcher (`csc.exe`) erzeugt ein AppContainer-Profil, startet den Main-Plugin-Host mit Security-Capabilities, Low Integrity, Job Object und stdio-IPC; `--setup-acl` vergibt die einmaligen Traverse-/Leserechte. `WinSandboxHost` startet den Launcher, parst `WEBRADIO_SANDBOX_VERIFY` und verifiziert PID, AppContainer, SID, Integrity, Job, Privilegien und Netzwerk-Capability. `MainPluginHost` nutzt den nativen Host im Produktionspfad und bricht ohne ihn fail-closed ab; `mainPluginBootstrap` spricht stdin/stdout-JSON oder `parentPort`. `PluginWorkerRuntime` nutzt im AppContainer `realpath` statt `lstat` und lehnt Symlinks ab.
+
+**Ausgeführte Tests und Ergebnisse**
+- `npm test`: **Exit 0** (`test-full-2.log`), inkl. `Egress Lab: 39/0`.
+- `win-sandbox-host.test.js`: **BESTANDEN** (`PASS: native Windows-Sandbox transport verified`).
+- `win-sandbox-bootstrap.test.js`: **BESTANDEN** (`PASS: Bootstrap im AppContainer geladen und gestartet`).
+- `electron-main-sandbox-probe.test.js`: **13/13 BESTANDEN**; echter MainPluginHost meldet AppContainer=1, Package-SID, Low Integrity `S-1-16-4096`, Job=1, keine Netzwerk-Capability.
+- `electron-plugin-isolation.test.js`: **BESTANDEN** (mit Egress-Adapter; alle Checks).
+- `electron-plugin-manager-transport.test.js`: **BESTANDEN**.
+- `electron-websession-egress.test.js`: **17/17 BESTANDEN**.
+- `electron-application-egress.test.js`: **12/12 BESTANDEN**.
+- `electron-youtube-media.test.js`: **11/11 BESTANDEN**; echte IFrame-API, öffentliches Video, `googlevideo`-`/videoplayback` als XHR/POST, `isCurrentlyAudible`, Pause/Fortsetzen, Medienwechsel; Werbe-/Google-Ziele blockiert; nach Proxy-Stopp kein DIRECT.
+- `electron-full-start.test.js`: **10/10 BESTANDEN**.
+- `electron-musicbrainz-bridge.test.js`: **3/3 BESTANDEN**; `electron-musicbrainz-csp.test.js`: **3/3 BESTANDEN**.
+- `electron-egress-lab.test.js`: **23/23 BESTANDEN**.
+- OS-Grenzen-Probe im AppContainer: `externalTcp=EACCES`, `projectFile=EPERM`, `projectWrite=EPERM`, `userProfileFile=ENOENT`, `sandboxTempWrite=writable`, `appContainerTempWrite=writable`.
+
+**Sicherheitsauswirkung**
+- Normale Plugin-Views besitzen keinen direkten externen Netzwerkpfad mehr; fehlendes READY, Proxy-Ausfall und Rechteentzug bleiben fail-closed.
+- Main-Plugins laufen unter Windows tatsächlich im AppContainer mit Low Integrity, Job Object und ohne Netzwerk-Capability; direkte externe Sockets und Projekt-/Profilzugriffe sind blockiert.
+- Keine pauschalen Google-/YouTube-Wildcards, keine allgemeinen localhost-Ausnahmen, keine neuen Fremdabhängigkeiten.
+
+**Funktionsauswirkung**
+- YouTube-Wiedergabe, Pause/Fortsetzen und Medienwechsel funktionieren über die bestehende `youtube-media`-Capability; MusicBrainz und der normale App-Start bleiben funktionsfähig.
+
+**Verbleibende Einschränkungen**
+- Die installierte MediaHub-Version 0.12.0 deklariert `youtube-media` nicht; ein Quellpaket für einen echten Update-/Migrationsweg liegt nicht vor, die Installation wurde nicht überschrieben. Der vollständige MediaHub-Lifecycle-E2E mit der echten Installation ist damit **NICHT DURCHGEFÜHRT/BLOCKIERT**; die YouTube-Tests nutzen die reale View-/Proxy-/Player-Kette mit einer Testkopie.
+- Echte OAuth-Provider-Tests ohne isoliertes Testkonto **NICHT DURCHGEFÜHRT**; YT-Music-Sidecar **BLOCKIERT** und deaktiviert.
+- Linux/macOS-Sandbox: **NICHT DURCHGEFÜHRT**; der Start bricht dort fail-closed ab (kein ungeschützter Fallback).
+- Untertitel-, Qualitäts-, Vollbild- und Live-Wiedergabe wurden nicht einzeln geprüft (TEILWEISE).
+- Die Electron-Tests benötigen in dieser Umgebung die Flags `--no-sandbox --disable-gpu --in-process-gpu --disable-software-rasterizer`, weil der GPU-Prozess hier crasht; das ist eine Umgebungsgrenze, kein Sicherheitsnachweis.
+
+**Tatsächlicher Umsetzungsstatus**
+Phase 3 für die getesteten Pfade **TEILWEISE BESTANDEN** (Egress-Pflicht, DNS/IP-Pinning, YouTube-Kernwiedergabe, MusicBrainz, lokale Assets); MediaHub-0.12.0-Migration und vollständiger Lifecycle **BLOCKIERT/NICHT DURCHGEFÜHRT**. Phase 4 für Windows **BESTANDEN** (AppContainer-Launcher, echter Host, OS-Probe, Fail-Closed); Linux/macOS **NICHT DURCHGEFÜHRT**. Keine Release-Freigabe.
+
+---
+
+## 2026-12-08 – Audit-1/2-Fixes: Produktions-Login, Proxy-Allowlist, fester Launcher, OS-Probe
+
+**Datum/Uhrzeit:** 2026-12-08, 20:45–21:20 (Europe/Berlin)
+**Handelnder Agent:** Buffy (Freebuff LOCAL)
+**Phase:** 3/4 – Nachbesserung nach unabhängigen Audits
+
+**Ausgangspunkt**
+- HEAD bei Bericht: `426a8fdeea84086f0e37ed659b1378ec3e78c429`; der im Auftrag genannte Stand `9a2a5d3...` ist ein Vorfahre. Keine Commits/Pushes in dieser Sitzung.
+- Neues Endstand-Backup: `D:\Development\Backups\WebRadio\Phase3-4-Source-20261208-2120-final`; 4495 Einträge, 21 MB, SHA-256 `f9e7fd4bbaf46249707a4a13b8b88178be1d0503b74e2c6adf507a1f94f31482`.
+
+**Geänderte/neue Dateien**
+- `electron/core/Application.js`: Produktions-Login-Handler installieren/entfernen.
+- `electron/plugins/isolation/PluginEgressProxyWorker.js`: Origin-Allowlist für HTTP/CONNECT/Upgrade, `normalizeAllowedOrigin`.
+- `electron/plugins/isolation/PluginEgressRegistry.js`: Asset-Login-Ausnahme, ORPHANED-Race, Allowlist-Weitergabe.
+- `electron/plugins/isolation/PluginEgressLabRuntime.js`: Asset-Origin für Preflight.
+- `electron/plugins/isolation/WinSandboxHost.js`: fester App-Root/Testmodus, Profilprüfung, Restricted-SIDs/Privilegien.
+- `native/win-sandbox/WebRadioSandboxLauncher.cs`: fester Produktionsmodus, ALL-APP-PACKAGES-Traverse, fail-closed Tokenabfragen, eigenes Job-Handle, Capability aus Token.
+- `native/win-sandbox/Prepare-SandboxAcl.ps1`: ALL-APP-PACKAGES-Traverse (manuelle Entsprechung).
+- `scripts/tests/egress-production-login.test.js` (neu), `scripts/tests/electron-production-egress.test.js` (neu), `scripts/tests/win-sandbox-os-probe.test.js` (neu).
+- `scripts/tests/win-sandbox-host.test.js`, `win-sandbox-bootstrap.test.js`: Testmodus.
+- `package.json`: `test:win-sandbox` um OS-Probe erweitert.
+- `docs/EgressGate-Phase3-4-Report-Final.md` (neu), `docs/PLUGIN_ISOLATION.md`, `docs/THREAT_MODEL.md`, `docs/WebSession-Egress.md`, `docs/Main-Plugin-Isolation.md`.
+
+**Konkrete Änderungen**
+- Der Produktionspfad `Application._initializeEgressGate()` installiert den globalen `app.on("login")`-Handler; ohne ihn wären externe Produktionsanfragen 407 gewesen. Der Handler ist an Profil/View gebunden, prüft Service-Worker-URLs und erlaubt die exakte Asset-Origin für den Preflight.
+- Der Proxy leitet nur Origins weiter, die im Profil erlaubt sind; leere Allowlist = deny-all. HTTP, CONNECT und Upgrade sind abgedeckt.
+- Der Launcher ist im Produktionsmodus kein allgemeiner Starter: nur `appRoot/node_modules/electron/dist/electron.exe`, `electron/plugins/isolation/mainPluginBootstrap.js`, Allow-Pfade unter App-Root/Plugin/Temp und `WEBRADIO_*`/`ELECTRON_*`/`NODE_*`-Env. `--test-mode` ist nur für Tests.
+- Das ACL-Setup vergibt tatsächlich `ALL APPLICATION PACKAGES`-Traverse.
+- Tokenabfragen sind fail-closed: unbekannte Capability → Netzwerk angenommen; unbekannte Zähler → Verifikation abgelehnt. Profilname wird exakt geprüft.
+- Die OS-Grenzen-Probe ist als reproduzierbarer Test verdrahtet.
+
+**Ausgeführte Tests**
+- `npm test`: **Exit 0** (`test-full-final.log`), inkl. Produktions-Login-Test 6/6.
+- `electron-production-egress.test.js`: **5/5** (echter YouTube-Embed über Produktions-Registry/Proxy/Login).
+- `electron-youtube-media`: **11/11**; `electron-websession-egress`: **17/17**; `electron-application-egress`: **12/12**; `electron-egress-lab`: **23/23**.
+- `electron-plugin-isolation`, `electron-plugin-manager-transport`, `electron-full-start` (10/10), MusicBrainz (3/3 + 3/3), `electron-main-sandbox-probe` (13/13): **BESTANDEN**.
+- `npm run test:win-sandbox`: **BESTANDEN** (Host, Bootstrap, OS-Probe).
+- OS-Probe: `externalTcp=EACCES`, `projectFile=EPERM`, `projectWrite=EPERM`, `userProfileFile=ENOENT`, Temp writable.
+
+**Sicherheitsauswirkung**
+- Der zuvor fehlende Produktions-Login ist behoben; der Proxy hat eine zweite Origin-Grenze; der Launcher ist festzweckgebunden; ACL/Traverse und Tokenprüfung sind fail-closed.
+
+**Verbleibende Einschränkungen**
+- Der Launcher ist eine lokale, unsignierte Binärdatei; die exakte SID-zu-Profil-Bindung wird über den Profilnamen, nicht kryptografisch geprüft.
+- MediaHub-0.12.0-Migration, echter MediaHub-E2E, OAuth-Provider, YT-Music, Linux/macOS und YouTube-Untertitel/Qualität/Vollbild/Live bleiben offen (siehe Bericht).
+
+**Tatsächlicher Umsetzungsstatus**
+Audit-1-/Audit-2-Kernbefunde behoben und erneut geprüft. Phase 3 für die getesteten Pfade **TEILWEISE BESTANDEN**; Phase 4 Windows für den geprüften Pfad **BESTANDEN**, mit den genannten Restgrenzen; Linux/macOS **NICHT DURCHGEFÜHRT**. Keine Release-Freigabe.
+
+---
+
+## 2026-12-08 – Nachtrag Audit 3: ACL-Fix, Asset-Proxy, ehrlicher Windows-Status
+
+**Datum/Uhrzeit:** 2026-12-08, 21:25–21:35 (Europe/Berlin)
+**Handelnder Agent:** Buffy (Freebuff LOCAL)
+
+**Änderungen**
+- `native/win-sandbox/WebRadioSandboxLauncher.cs`: neue `HasAapAce`-Prüfung; `SetupTraverseAcls` setzt `ALL APPLICATION PACKAGES`-Traverse unabhängig von einem vorhandenen Setup-SID-ACE. Elevation-Setup erneut ausgeführt: `SANDBOX_ACL_FAILURES=0`, `icacls` bestätigt `ALLE ANWENDUNGSPAKETE:(S,X,RA)`.
+- `electron/plugins/isolation/PluginEgressRegistry.js`: Asset-Bypass nur noch im `labMode`; im Normalbetrieb läuft der Asset-Verkehr durch den Proxy (Token-/HMAC-Prüfung).
+- `docs/plugin-sdk/15-Security-Migration.md`, `docs/PLUGIN_ISOLATION.md`, `docs/THREAT_MODEL.md`, `docs/Main-Plugin-Isolation.md`: veraltete „keine OS-Sandbox“-/Projekt-Lese-Aussagen korrigiert.
+- `docs/EgressGate-Phase3-4-Report-Final.md`: Windows-Gesamtstatus auf **TEILWEISE BESTANDEN** herabgestuft; Angriffstabelle #34/#35/#45 präzisiert; Audit-3-Abschnitt ergänzt.
+- Neues Endstand-Backup: `D:\Development\Backups\WebRadio\Phase3-4-Source-20261208-2133-final3`; 4495 Einträge, 21 MB, SHA-256 `2014de2e6dd4baf43dccaec926b422544e335b00668efc94c8738625295f921d`.
+
+**Tests**
+- `npm run test:win-sandbox`: **BESTANDEN** (Host, Bootstrap, OS-Probe).
+- `egress-assets.test.js`: **6/6**; `electron-production-egress.test.js`: **5/5**; `electron-websession-egress`: **17/17**; `electron-youtube-media`: **11/11**.
+- `npm test`: **Exit 0** (`test-full-final2.log`, inkl. `egress-lab` 40/0 und Produktions-Login 6/6).
+
+**Verbleibende Grenzen**
+- Unsignierter Launcher, `--test-mode` nur für Tests, keine kryptografische PID-/SID-Bindung; MediaHub-0.12.0-Migration/E2E, OAuth-Provider, YT-Music und Linux/macOS bleiben offen.
+
+**Status**
+Phase 3 **TEILWEISE BESTANDEN**; Phase 4 Windows **TEILWEISE BESTANDEN** (echte OS-Grenze belegt, Restgrenzen dokumentiert); Linux/macOS **NICHT DURCHGEFÜHRT**. Keine Release-Freigabe.

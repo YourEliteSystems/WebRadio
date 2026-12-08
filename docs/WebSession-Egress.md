@@ -149,5 +149,21 @@ Proxy-Ausfall ohne Direktzugriff und Freigabe beim Zerstören.
 - Service-Worker-WebSockets wurden in diesem Lauf nicht separat ausgeführt.
 - Ein echter externer OAuth-Provider wurde nicht durchlaufen; OAuth-Origins
   sind über Policy- und Navigationstests abgedeckt, nicht über ein Konto.
-- Ohne aktivierten Egress-Pfad bleibt der direkte WebSession-Pfad aktiv, jetzt mit exakter Origin-/Typenprüfung. Die Top-Level-Navigation löst den Zielhost vor dem Laden auf und lehnt private/reservierte Antworten ab; für Subressourcen gibt es ohne Proxy weiterhin kein IP-Pinning. Das ist ein verbleibender DNS-Rebinding-Restpfad. Für hochriskante Medien ist `youtube-media` ohne Egress fail-closed.
+- Ohne aktivierten Egress-Pfad wird eine WebSession mit externem Inhalt nicht mehr erzeugt; `create()` bricht mit `EGRESS_REQUIRED` ab. Damit gibt es keinen direkten WebSession-Pfad ohne Proxy mehr. Die frühere Subresource-/DNS-Rebinding-Lücke ohne Proxy ist geschlossen; lokale Assets laufen über die exakte Asset-Ausnahme.
 - Live-Rechteentzug wird beim nächsten `create()`/Policy-Registrierungswechsel fail-closed beendet; eine laufende Session ohne einen solchen Core-Aufruf wird nicht periodisch neu geprüft.
+
+---
+
+## Phase 3 – verbindliche Egress-Pflicht (2026-12-08)
+
+- Jede Plugin-View (Vanilla, React, WebContentsView, wiederhergestellte
+  Session) erhält vor dem ersten externen Laden ein Egress-Profil.
+- `PluginEgressRegistry` unterscheidet `enabled` (Pflicht) von `labMode`
+  (Testziele/DNS-Overrides); `isEnabled()`/`isLabEnabled()`.
+- `PluginViewHost` bricht ohne READY mit einer Fehlerseite ab; es gibt keinen
+  direkten Netzwerkpfad mehr.
+- `PluginWebSessionManager` lehnt WebSessions ohne Egress mit
+  `EGRESS_REQUIRED` ab; `_awaitEgress` wirft.
+- Tests: `phase2-websession-policy.test.js` 9/9, `web-session.test.js` 33/33
+  (Exit 0). Die Tests nutzen eine explizite Fake-Registry nur für die
+  Policy-Prüfung; das ist kein Nachweis der realen Proxy-Kette.

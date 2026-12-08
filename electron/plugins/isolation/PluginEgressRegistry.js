@@ -205,6 +205,12 @@ class PluginEgressRegistry extends EventEmitter {
     const policyHash = this._hashPolicy(policy);
     const webSessionOnly = assets.webSession === true;
     let profile = this.profilesByPartition.get(partition);
+    // Ein gerade abgemeldetes Profil darf nicht wiederverwendet werden,
+    // während sein Worker noch herunterfährt (Disable/Enable-Race).
+    if (profile && profile.state === PROFILE_STATE.ORPHANED) {
+      try { await profile.destroyPromise; } catch { /* best effort */ }
+      profile = this.profilesByPartition.get(partition) || null;
+    }
 
     if (profile) {
       if (profile.pluginId !== pluginId) {
@@ -227,6 +233,13 @@ class PluginEgressRegistry extends EventEmitter {
       if (profile.assetOrigin && assetOrigin && profile.assetOrigin !== assetOrigin) {
         await this.blockProfile(profile.id, "ASSET_ORIGIN_CHANGED");
         throw new Error("Asset-Origin hat sich geändert");
+      }
+      // Preflight/erste View kann ohne Asset-Origin registriert worden sein;
+      // die spätere echte View darf die exakte lokale Ausnahme nachziehen.
+      if (!profile.assetOrigin && assetOrigin) {
+        profile.assetOrigin = assetOrigin;
+        profile.assetToken = assetToken;
+        await this._applyProxy(profile);
       }
       profile.authOrigins = this._authOrigins(policy, { webSessionOnly });
       await this._assertProxy(profile);
@@ -283,6 +296,10 @@ class PluginEgressRegistry extends EventEmitter {
       const workerInfo = await this.supervisor.startWorker(profile.id, {
         assetOrigin: profile.assetOrigin,
         assetToken: profile.assetToken,
+        // Die proxyseitige Allowlist ist die zweite Grenze für Pfade, die
+        // Chromiums webRequest nicht zuverlässig sieht (Service Worker,
+        // Upgrades). Leer bedeutet deny-all, nicht allow-all.
+        allowedOrigins: profile.authOrigins,
         labMode: this.labMode,
         labTargetOrigins: this.labMode ? this.getLabTargetOrigins() : []
       });
@@ -317,10 +334,28 @@ class PluginEgressRegistry extends EventEmitter {
     if (!this._sessionAlive(session)) throw new Error("Session wurde zerstört");
     const port = profile.port;
     if (!isValidPort(port)) throw new Error("Ungültiger Proxy-Port");
+    // Der lokale Asset-Server der eigenen View ist die einzige erlaubte
+    // Direktverbindung. Sie wird exakt auf Host und Port begrenzt; alle
+    // übrigen Loopback-Ziele bleiben über den Proxy (und damit hinter der
+    // HMAC-/Token-/Policy-Prüfung).
+    let bypassRules = "<-loopback>";
+    // Nur das Labor umgeht den Proxy für den exakten Asset-Origin. Im
+    // Normalbetrieb läuft auch der Asset-Verkehr durch den Proxy, damit
+    // Token- und HMAC-Prüfung tatsächlich durchgesetzt werden.
+    if (this.labMode && profile.assetOrigin) {
+      try {
+        const assetUrl = new URL(profile.assetOrigin);
+        if (assetUrl.hostname === "127.0.0.1" && assetUrl.port) {
+          bypassRules = `127.0.0.1:${Number(assetUrl.port)};<-loopback>`;
+        }
+      } catch {
+        /* ohne gültige Asset-Origin bleibt der strikte Modus aktiv */
+      }
+    }
     await session.setProxy({
       mode: "fixed_servers",
       proxyRules: `http=127.0.0.1:${port};https=127.0.0.1:${port}`,
-      proxyBypassRules: "<-loopback>"
+      proxyBypassRules: bypassRules
     });
     await this._assertProxy(profile);
   }
@@ -575,6 +610,16 @@ class PluginEgressRegistry extends EventEmitter {
     }
   }
 
+  isAssetRequestForProfile(profileId, url) {
+    const profile = this.profilesById.get(profileId);
+    if (!profile || !profile.assetOrigin || typeof url !== "string") return false;
+    try {
+      return new URL(url).origin === profile.assetOrigin;
+    } catch {
+      return false;
+    }
+  }
+
   unregisterWebContents(webContentsId) {
     const partition = this.webContentsToPartition.get(webContentsId);
     if (!partition) return false;
@@ -588,7 +633,7 @@ class PluginEgressRegistry extends EventEmitter {
     // verzögertes Weiterlaufen würde einen verwaisten Proxy offen halten.
     profile.state = PROFILE_STATE.ORPHANED;
     this.emit("profile:orphaned", this._profileInfo(profile));
-    this.destroyProfile(profile.id).catch(() => {});
+    profile.destroyPromise = this.destroyProfile(profile.id).catch(() => {});
     return true;
   }
 

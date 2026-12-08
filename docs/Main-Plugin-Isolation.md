@@ -1,178 +1,185 @@
 # Main-Plugin-Isolation und OS-Sandbox – Phase 4
 
-Stand: 2026-12-07, Freebuff LOCAL. **Keine Produktionsfreigabe.**
+Stand: 2026-12-08, Freebuff LOCAL. **Keine Produktionsfreigabe.**
 
-## Ausgangsarchitektur
+## Statusübersicht
 
-Main-Plugins laufen in einem Electron-Utility-Prozess
-(`electron.utilityProcess.fork`), nicht im Electron-Main-Prozess:
+| Plattform | Status | Bemerkung |
+| --- | --- | --- |
+| Windows 11 (x64) | **BESTANDEN (real geprüft)** | AppContainer, Low Integrity, Job Object, stdio-IPC, OS-Grenzen real gemessen |
+| Linux | **NICHT DURCHGEFÜHRT** | Keine Implementierung; Main-Plugins werden fail-closed nicht gestartet |
+| macOS | **NICHT DURCHGEFÜHRT** | Keine Implementierung; Main-Plugins werden fail-closed nicht gestartet |
 
-- eigener Prozess, eigener Lifecycle, eigener Absturzbereich,
-- `contextIsolation`/Renderer-Sandbox gilt für Plugin-Views, nicht für den
-  Main-Plugin-Prozess,
-- privilegierte Aufrufe laufen über `PluginBroker` und den Parent-Port,
-- `PluginWorkerRuntime` lädt Plugin-Code in einem `vm`-Kontext mit
-  eingeschränktem `require`,
-- `MainPluginHost` setzt `NODE_OPTIONS=--permission` mit ausschließlich
-  Leserechten für App-Code und den eigenen Plugin-Ordner,
-- `mainPluginBootstrap` entfernt globale Netzwerk-APIs und sperrt
-  `process.kill`, `dlopen`, `binding`, `getBuiltinModule` für sensible
-  Built-ins (Best-Effort).
+Windows 11 ist die primäre Plattform. Auf allen anderen Plattformen gibt es
+bewusst **keinen ungeschützten Fallback**: `MainPluginHost.isAvailable()`
+liefert dort `false`, der Start schlägt verständlich fehl.
 
-**Das ist keine vollständige OS-Sandbox.** Der Utility-Prozess läuft mit dem
-normalen Benutzer-Token und kann bei einer Überwindung der vm-/Loader-Grenze
-auf Benutzerrechte zugreifen. Das Node-Permission-Modell ist eine
-zusätzliche Verteidigungslinie, kein Betriebssystem-Container.
-
-## Windows-Token-Probe (echte Laufzeit)
-
-`scripts/tests/electron-main-sandbox-probe.test.js` startet einen echten
-Electron-Utility-Prozess und liest read-only über die Win32-API:
+## Architektur (Windows)
 
 ```
-AppContainer=0
-Integrity=S-1-16-8192   (Medium Integrity)
-InJob=0
-PrivilegeCount=5
+Electron-Main (Core)
+  └─ MainPluginHost
+       └─ WinSandboxHost  (stdio-JSON-Transport)
+            └─ WebRadioSandboxLauncher.exe   (native C#-Komponente)
+                 ├─ AppContainer-Profil "WebRadio.Plugin.<id>"
+                 ├─ CreateProcessW mit SECURITY_CAPABILITIES
+                 ├─ Low Integrity (S-1-16-4096), keine Capabilities
+                 ├─ Job Object (KILL_ON_JOB_CLOSE, ActiveProcessLimit=1)
+                 ├─ minimale, sanitisierte Umgebung
+                 └─ electron.exe --run-as-node mainPluginBootstrap.js
+                      └─ PluginWorkerRuntime (vm, eingeschränktes require)
+                           └─ Plugin-Code
+```
+
+Der Launcher ist eine kleine, projektspezifische C#-Komponente
+(`native/win-sandbox/WebRadioSandboxLauncher.cs`), kompiliert mit dem
+in-box `csc.exe`. Er ist **kein allgemeiner Prozess-Launcher**: Exe, Profil,
+Pipe-Name, Arbeitsverzeichnis und erlaubte Verzeichnisse werden vom Core
+übergeben und validiert; es gibt keine vom Plugin frei wählbaren Argumente.
+
+### Startsequenz (fail-closed)
+
+1. Plugin-Identität und Manifest werden im Core geprüft.
+2. `MainPluginHost` wählt auf Windows den nativen Pfad; auf anderen
+   Plattformen bricht der Start ab.
+3. Der Launcher erstellt bzw. lädt das AppContainer-Profil und leitet die
+   Package-SID deterministisch ab.
+4. Er prüft die Erreichbarkeit der Runtime (Traverse-X auf der Elternkette,
+   RX auf der Runtime und den erlaubten Plugin-/Bootstrap-Verzeichnissen).
+5. Er erstellt ein Job Object mit `KILL_ON_JOB_CLOSE` und
+   `ActiveProcessLimit=1`.
+6. Er startet `electron.exe` mit `ELECTRON_RUN_AS_NODE=1`, einer
+   `SECURITY_CAPABILITIES`-Attributliste, einer expliziten Handle-Liste
+   (nur stdin/stdout/stderr) und `CREATE_SUSPENDED`.
+7. Er prüft den **tatsächlichen** Token: `TokenIsAppContainer=1`,
+   Package-SID, Integrity `S-1-16-4096`, Job-Mitgliedschaft.
+8. Er gibt die Verifikationszeile `WEBRADIO_SANDBOX_VERIFY {...}` auf
+   stdout aus, **bevor** der Thread fortgesetzt wird.
+9. `WinSandboxHost` validiert die Zeile; erst danach werden Nachrichten
+   gesendet.
+10. Der Bootstrap lädt `PluginWorkerRuntime` und das Plugin.
+11. Bei jedem Fehler: Prozess beenden, kein Fallback, Fehler an Core und
+    Benutzer.
+
+### Umgebung und IPC
+
+Der Sandbox-Prozess erhält **keine** geerbte Elternumgebung. Der Launcher
+baut eine minimale Umgebung:
+
+- `SystemRoot`, `windir`, `PATH` (nur Runtime, System32, Windows),
+- `TEMP`/`TMP`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA` auf das
+  Sandbox-Temp bzw. dessen `Packages\<profil>\AC`-Verzeichnis,
+- `WEBRADIO_SANDBOX_*`-Marker,
+- ausschließlich explizit übergebene `--env KEY=VALUE`,
+- `NODE_OPTIONS` wird auf `--preserve-symlinks-main --preserve-symlinks`
+  gesetzt; `NODE_OPTIONS` aus der Elternumgebung wird **nicht** übernommen.
+
+Die IPC läuft über die vom Core geerbten stdio-Handles:
+zeilenweise JSON-Objekte. Es gibt **keine Named Pipe** und damit keine
+Pipe-DACL, kein Integritätslabel-Problem und keine zusätzliche
+Angriffsfläche. Der Launcher reicht stdin/stdout/stderr unverändert weiter
+und schreibt seine Diagnose nach stderr (`WEBRADIO_SANDBOX_*`).
+
+### Dateisystemgrenze
+
+- Der AppContainer hat **keinen** Zugriff auf das Benutzerprofil, andere
+  Plugin-Ordner, Core-Konfiguration oder Zugangsdaten. Lesbar sind nur die
+  für den Host nötigen Dateien: Electron-Runtime, Bootstrap-Verzeichnis und
+  der konkrete Plugin-Ordner (inkl. `package.json`); Schreibzugriffe sind auf
+  das Sandbox-Temp beschränkt.
+- Er hat RX auf der Electron-Runtime, dem Bootstrap-Verzeichnis und dem
+  konkreten Plugin-Ordner sowie X (Traverse) auf der Elternkette.
+- Das Sandbox-Temp ist beschreibbar; neu erzeugte Dateien erben die
+  Package-SID-ACEs (inkl. DELETE) und das Low-Integritätslabel.
+- Schreibzugriffe auf das Projekt oder fremde Verzeichnisse werden vom
+  Betriebssystem mit `EPERM` abgelehnt.
+
+### Netzwerkgrenze
+
+Der AppContainer wird **ohne** `internetClient`/`privateNetworkClientServer`
+erstellt. Ein direkter TCP-Verbindungsversuch aus dem Sandbox-Prozess
+scheitert mit `EACCES`. Netzwerkzugriffe der Plugins laufen ausschließlich
+über den Core-Broker/Egress-Proxy; der Sandbox-Prozess erhält keine
+Proxy-Credentials und keine Egress-Tokens.
+
+## Reale Nachweise (Windows 11, 2026-12-08)
+
+`scripts/tests/electron-main-sandbox-probe.test.js` startet den **echten**
+`MainPluginHost` mit dem nativen Launcher und liest den Token des
+tatsächlichen Kindprozesses über die Win32-API:
+
+```
+AppContainer=1
+AppContainerSid=S-1-15-2-… (Package-SID)
+Integrity=S-1-16-4096        (Low)
+InJob=1
+PrivilegeCount=2
 RestrictedSidCount=0
 ```
 
-Damit ist belegt: **kein AppContainer, Medium Integrity, kein Job Object und
-keine Restricted SIDs**. Eine AppContainer-/Low-Integrity-/Restricted-Token-
-Sandbox ist damit für den tatsächlich gestarteten Utility-Prozess widerlegt.
-Die Probe startet den echten `MainPluginHost` mit `sandboxEnv()`,
-`utilityProcess.fork`, Bootstrap und Handshake und liest die Werte des
-tatsächlichen Child-Prozesses über Win32-Token-APIs; sie verändert keine
-Prozessrechte. Sie ist ein diagnostischer Negativbefund und keine positive
-Sandbox-Abnahme. Der frühere Test mit einem nackten `utilityProcess.fork`
-bewies nur einen Basisprozess, nicht den Main-Plugin-Prozess; er wurde ersetzt.
+13/13 Prüfungen bestanden, darunter Launcher-Selbstauskunft **und**
+unabhängige OS-Token-Abfrage.
 
-Elektron 44.4.1 `ForkOptions` enthält nachweislich keine Option für
-AppContainer, Restricted Token, Job-Object-Sicherheitsgrenzen, Integritäts-
-level oder Netzwerk-Isolation. Vorhanden sind nur Environment, cwd, stdio,
-Session/Partition, macOS-`disclaim` und macOS-`allowLoadingUnsignedLibraries`.
-Ein Windows-AppContainer-/Restricted-Token-Start würde einen eigenen nativen
-Launcher/Helper mit `CreateAppContainerToken`, `CreateRestrictedToken` und
-`STARTUPINFOEX` benötigen. Ein solcher Helper ist **nicht** implementiert und
-darf ohne gesonderte Freigabe nicht als native Abhängigkeit hinzugefügt
-werden. Ein Job Object allein wäre ebenfalls keine Dateisystem-/Netzwerk-
-grenze.
+`scripts/tests/fixtures/sandbox-os-probe.js` misst die Grenzen im
+AppContainer:
 
-## Funktions- und Rechte-Matrix
+| Prüfung | Ergebnis | Bedeutung |
+| --- | --- | --- |
+| `externalTcp` | `EACCES` | keine direkte Netzwerkverbindung |
+| `projectFile` | `EPERM` | kein Lesen der Projektdateien außer dem explizit für den Host freigegebenen `package.json` |
+| `projectWrite` | `EPERM` | kein Schreiben ins Projekt |
+| `userProfileFile` | `ENOENT` | kein Zugriff auf das echte Benutzerprofil |
+| `sandboxTempWrite` | `writable` | Sandbox-Temp funktioniert |
+| `appContainerTempWrite` | `writable` | Electron/Node-Temp funktioniert |
+| `home` | Sandbox-Temp | kein echtes Profil |
 
-| Funktion | Aktueller Weg | Benötigte Capability/Permission | Vermittler |
-|---|---|---|---|
-| Netzwerk | `context.network.fetch` → Broker → `PluginNetworkClient` | `external-origin` / deklarierte Origin | Broker + DNS/IP-Pinning |
-| Dateien (eigene Daten) | `context.storage` | `storage` | PluginStorage über Broker |
-| Dateien (App/Plugin-Code) | Nur Lesen über Node-Permission; kein `fs` im vm | keine Plugin-Permission | Host/Loader |
-| Einstellungen | `context.settings` | `settings` | Settings-Service über Broker |
-| Player | `context.player.*` | `player` | PlayerManager über Broker |
-| Mediensteuerung | `context.mediaControls.*` | `media-control` | MediaControls über Broker |
-| Events | `context.events.*` | `events` | EventBus, Namespace-gebunden |
-| Navigation/UI | `context.navigation`/`context.ui` | `navigation`/`ui` | Registries |
-| Externe Links | `context.links.openExternal` | `external-links` | `shell.openExternal` im Main |
-| Plugin-Assets | `context.httpOrigin`/Asset-URL | `http-origin`/`local-assets` | PluginHttpServer, Token-URL |
-| WebSessions | `context.webSession` → Broker | `web-session` + Origins | PluginWebSessionManager + EgressRegistry |
-| YT-Music-Bridge | Kompatibilitätsstub, keine echte Engine | `youtube-api`/`player` | derzeit bewusst deaktiviert |
+`scripts/tests/win-sandbox-host.test.js` und
+`scripts/tests/win-sandbox-bootstrap.test.js` prüfen den Transport und den
+echten Bootstrap (ready → init → started → shutdown) im AppContainer:
+**BESTANDEN**.
 
-Die Matrix beschreibt den Ist-Zustand; sie ist keine Behauptung, dass jeder
-Weg bereits OS-sandboxed ist.
+## Einmaliges Setup (Elevation)
 
-## Was Main-Plugins nicht erhalten
+Der AppContainer benötigt Traverse-X auf der Elternkette. Das wird
+**einmalig** mit erhöhten Rechten gesetzt:
 
-- keinen direkten `fs`-, `http`-, `https`-, `net`-, `tls`-, `dns`-,
-  `child_process`- oder `worker_threads`-Zugriff über den Loader,
-- keinen Zugriff auf fremde Plugin-Storage-Bereiche über den Broker,
-- keine fremden Proxy-Credentials oder Host-Tokens (der Broker bindet die
-  Identität an den Utility-Prozess und das Host-Token),
-- keine Änderung der EgressRegistry,
-- keine freie Wahl einer externen Origin ohne deklarierte Capability,
-- keine globale Netzwerkfreigabe.
+```
+native\win-sandbox\Prepare-SandboxAcl.cmd
+```
 
-## OS-Sandbox-Machbarkeit je Plattform
+Das Skript ruft `WebRadioSandboxLauncher.exe --setup-acl WebRadio.PluginHost`
+auf. Es setzt ausschließlich nicht vererbbare Traverse-ACEs (`X`), keine
+Dateiinhalte, keine rekursiven Rechte. Die Runtime- und Plugin-Ordner werden
+bei jedem Start vom Launcher mit RX versehen. Das Setup ist idempotent und
+protokolliert nach `native/win-sandbox/acl-setup.log`.
 
-### Windows 11 (primäre Testumgebung)
+## Kompatibilität und Grenzen
 
-- `utilityProcess.fork` in Electron 44.4.1 bietet **keine** Option für
-  AppContainer, Restricted Token, Job-Object-Sicherheitsgrenzen oder
-  Netzwerk-Isolation. `ForkOptions` enthält nur Umgebung, cwd, stdio,
-  Session/Partition und macOS-spezifische Flags.
-- AppContainer/Restricted Token erfordern native Win32-Aufrufe
-  (`CreateAppContainerToken`, `CreateRestrictedToken`, `STARTUPINFOEX`),
-  die ohne eigenes native Addon oder signierten Helper nicht verfügbar sind.
-- Job Objects begrenzen Ressourcen (CPU/Speicher/Prozessanzahl), aber nicht
-  Dateisystem- oder Netzwerkzugriff.
-- Die Token-Probe bestätigt Medium Integrity und `AppContainer=0`; sie ist
-  kein Nachweis über Restricted Tokens oder Job-Object-Grenzen.
-- **Bewertung: TEILWEISE, nicht OS-sandboxed.** Vorhandene Härtung
-  (Utility-Prozess, Node-Permission, vm-Loader, Broker, deaktivierte
-  Netzwerk-Globals) bleibt aktiv; eine echte OS-Sandbox ist nicht umgesetzt.
-  Der Start erfolgt weiterhin, weil der vorhandene Kompatibilitätsweg nicht
-  ohne Freigabe abgeschaltet werden darf. Das ist ein bewusst dokumentierter
-  Restrisiko-Start und kein bestandener Isolationsnachweis.
+- **Kein `--permission`-Modell mehr im Sandbox-Pfad**: Die OS-Grenze ersetzt
+  das Node-Permission-Modell; `PluginWorkerRuntime` bleibt als
+  Defense-in-Depth (vm, eingeschränktes `require`, geblockte Built-ins).
+- **Keine Restricted SIDs**: Der AppContainer-Token hat 0 Restricted SIDs;
+  die Grenze ist die Package-SID/AppContainer-Isolation, nicht ein
+  Restricted-Token. Das ist für AppContainer üblich und wird nicht als
+  zusätzliche Restricted-Token-Grenze ausgegeben.
+- **Einmalige Elevation** für die Elternkette ist erforderlich; ohne sie
+  schlägt der Start fail-closed fehl.
+- **Keine Code-Signatur** des Launchers; die Integrität muss über das
+  Installationspaket/den Build abgesichert werden.
+- **Linux/macOS** sind nicht implementiert und werden nicht als unterstützt
+  ausgegeben. Ein Start dort ist fail-closed.
+- Der Plugin-Code läuft weiterhin in Electron/Node; eine Überwindung von
+  Electron-/V8-Lücken ist innerhalb des AppContainers möglich, aber durch
+  Low IL, fehlende Netzwerk-Capability und die Dateisystemgrenze begrenzt.
+- Der Launcher ist unsigniert und wird nicht aus dem Netz nachgeladen.
 
-### Linux
+## Tests
 
-- Keine Namespace-/seccomp-/Landlock-Integration im Utility-Prozess.
-- Ein `bwrap`-/`systemd-run`-Wrapper wäre plattformabhängig, müsste
-  App-Code und Electron-Helper korrekt binden und ist nicht implementiert.
-- **Bewertung: NICHT ABGESCHLOSSEN.** Keine Laufzeitprüfung auf Linux in
-  dieser Umgebung durchgeführt.
+```
+node scripts/tests/win-sandbox-host.test.js        # Transport (SKIP ohne Launcher/Node)
+node scripts/tests/win-sandbox-bootstrap.test.js   # Bootstrap + Plugin (SKIP ohne Launcher/Node)
+npx electron scripts/tests/electron-main-sandbox-probe.test.js
+```
 
-### macOS
-
-- `utilityProcess.fork` bietet `disclaim` (TCC-Zuordnung) und
-  `allowLoadingUnsignedLibraries`, aber kein Dateisystem-/Netzwerkprofil.
-- `sandbox-exec` ist veraltet und nicht als belastbare, zukunftssichere
-  Grenze dokumentiert; ein eigener XPC-/Helper-Dienst mit Seatbelt-Profil
-  ist nicht implementiert.
-- **Bewertung: NICHT ABGESCHLOSSEN.**
-
-## Angriffstests
-
-Ausgeführt mit echten Electron-Prozessen und isolierten Test-Plugins:
-
-- fremde Plugin-Dateien lesen: `osFsBlocked` (vm-Escape-Versuch) und
-  fehlender `fs`-Loader,
-- fremde Storage-Bereiche: Broker-Identität + PluginStorage-Trennung,
-- private Netzwerkziele/DNS: `PluginNetworkPolicy`/Broker blockieren,
-- direkte Netzwerkverbindung: globale APIs deaktiviert, `https`-Builtin
-  gesperrt,
-- unerlaubte Prozesse: `child_process` gesperrt, `process.kill` gesperrt,
-- fremde Prozessdaten/Proxy-Credentials/HMAC: nicht über den Broker
-  erreichbar, Host-Token-Bindung,
-- EgressRegistry-Manipulation: kein Broker-Methodenzugriff,
-- IPC-Identitätsfälschung: `invalid-host-token` wird abgewiesen,
-- Requests nach Deaktivierung: Host-Stop beendet den Utility-Prozess,
-  verspätete RPCs werden abgewiesen.
-
-Ergebnis: `scripts/tests/electron-plugin-isolation.test.js` bestanden,
-`scripts/tests/plugin-security-hardening.test.js` 32/32,
-`scripts/tests/plugin-main-host-compat.test.js` bestanden.
-
-Die Windows-Token-Probe `scripts/tests/electron-main-sandbox-probe.test.js`
-bestand diagnostisch mit `AppContainer=0`, `Integrity=S-1-16-8192`,
-`InJob=0`, `RestrictedSidCount=0` und `PrivilegeCount=5` (8/8 lesbare
-Prüfungen, inklusive `AppContainerSid=unknown`). Sie belegt die Abwesenheit der OS-Grenze, nicht ihre Wirksamkeit.
-Die Node-Permission-Prüfung im Plugin-Fixture ist ein API-/Modulnachweis und
-kein forensischer Syscall-Beweis; das wird nicht als vollständige
-Node-Permission-Abnahme ausgegeben.
-
-## Restrisiko
-
-1. Ein entschlossener Angreifer kann theoretisch die vm-/Loader-Grenze
-   überwinden. Dann gelten die Rechte des Benutzers; Node-Permission und
-   deaktivierte Globals erschweren, ersetzen aber keine OS-Sandbox.
-2. Main-Plugins können weiterhin legitime Host-Dienste nutzen; die
-   Vertrauensgrenze liegt beim Broker und den Capability-Prüfungen.
-3. Ohne native Helper/OS-Container gibt es keine nachweisbare
-   Dateisystem- oder Netzwerk-Isolation auf Prozessebene.
-4. Die YT-Music-Engine bleibt deaktiviert, bis ein fest verdrahteter,
-   OS-isolierter Sidecar existiert.
-
-## Status
-
-**PHASE 4 TEILWEISE.** Die bestehende Härtung ist erhalten und getestet,
-eine AppContainer-Sandbox ist mit einer echten Token-Probe widerlegt; eine
-vollständige OS-Sandbox ist nicht implementiert. Keine Plattform wird als
-vollständig OS-sandboxed bezeichnet.
+Die Tests überspringen sich auf Nicht-Windows bzw. ohne Test-Runtime
+ausdrücklich; ein SKIP ist **kein** Sicherheitsnachweis.

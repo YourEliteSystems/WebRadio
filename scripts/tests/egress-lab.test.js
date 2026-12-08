@@ -240,10 +240,11 @@ function makePolicy(overrides = {}) {
   };
 }
 
-async function makeRegistry() {
+async function makeRegistry(options = {}) {
   const supervisor = new FakeSupervisor();
   const registry = new PluginEgressRegistry({
     enabled: true,
+    labMode: options.labMode === true,
     supervisor,
     blackholePort: 55555
   });
@@ -266,8 +267,17 @@ test("Registry: zwei WebContents derselben Session teilen genau ein Profil", asy
   assert.strictEqual(second.webContentsCount, 2);
   assert.strictEqual(supervisor.starts.length, 1);
   assert.strictEqual(session.proxy.mode, "fixed_servers");
+  // Im Normalbetrieb läuft auch der lokale Asset-Verkehr durch den Proxy;
+  // <-loopback> deaktiviert den impliziten Loopback-Bypass.
   assert.strictEqual(session.proxy.proxyBypassRules, "<-loopback>");
   assert.ok(session.proxy.proxyRules.includes(`127.0.0.1:${first.port}`));
+});
+
+test("Registry: Labor bypassed nur den exakten Asset-Origin", async () => {
+  const { registry } = await makeRegistry({ labMode: true });
+  const session = new FakeSession("persist:test-lab-asset");
+  await register(registry, session, 3);
+  assert.strictEqual(session.proxy.proxyBypassRules, "127.0.0.1:12345;<-loopback>");
 });
 
 test("Registry: zwei Partitionen desselben Plugins bleiben getrennt", async () => {

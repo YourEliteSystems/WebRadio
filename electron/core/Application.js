@@ -93,7 +93,7 @@ const PluginUpdateRuntime = require("./plugins/update/PluginUpdateRuntime");
 const { PluginEgressRegistry } = require("../plugins/isolation/PluginEgressRegistry");
 const PluginEgressProxySupervisor = require("../plugins/isolation/PluginEgressProxySupervisor");
 const { PluginEgressBlackhole } = require("../plugins/isolation/PluginEgressBlackhole");
-const { PluginEgressLabRuntime } = require("../plugins/isolation/PluginEgressLabRuntime");
+const { PluginEgressLabRuntime, installEgressLoginHandler } = require("../plugins/isolation/PluginEgressLabRuntime");
 const { evaluateEgressLabActivation } = require("../plugins/isolation/PluginEgressLabActivation");
 
 const LogManager = require("./diagnostics/logging/LogManager");
@@ -395,6 +395,10 @@ class Application {
         this.egressBlackhole = blackhole;
         this.egressSupervisor = supervisor;
         this.egressRegistry = registry;
+        // Ohne diesen Handler würde Chromium jede externe Anfrage mit 407
+        // beantworten; der Handler liefert die profilgebundenen Credentials
+        // ausschließlich für die dieser View zugeordnete Session.
+        this.uninstallEgressLoginHandler = installEgressLoginHandler(app, registry, { logger });
         PluginWebSessionManager.configureEgress({ registry });
         logger.info("Egress-Gate aktiv: Plugin-Views und WebSessions sind proxygebunden.");
         return registry;
@@ -412,6 +416,8 @@ class Application {
             try { await this.egressRegistry?.shutdown?.(); } catch { /* best effort */ }
             try { await this.egressBlackhole?.stop?.(); } catch { /* best effort */ }
         }
+        try { this.uninstallEgressLoginHandler?.(); } catch { /* best effort */ }
+        this.uninstallEgressLoginHandler = null;
         this.egressRegistry = null;
         this.egressSupervisor = null;
         this.egressBlackhole = null;

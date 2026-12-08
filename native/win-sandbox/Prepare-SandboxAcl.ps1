@@ -64,6 +64,12 @@ foreach ($path in ($Paths | Select-Object -Unique)) {
     continue
   }
   & icacls $path /grant $grant | Out-Null
+  # Zusätzlich reines Traverse für ALL APPLICATION PACKAGES. Der Launcher
+  # erzeugt pro Plugin eine eigene Package-SID; der einmalige Setup kennt
+  # diese SIDs noch nicht. Traverse erlaubt kein Lesen/Auflisten und keine
+  # Vererbung; die RX-Rechte auf die konkreten Plugin-/Runtime-Ordner setzt
+  # der Launcher weiterhin pro Profil.
+  & icacls $path /grant "*S-1-15-2-1:(X)" | Out-Null
   if ($LASTEXITCODE -ne 0) {
     $failed += $path
     Write-Host "FEHLER: $path"

@@ -287,8 +287,27 @@ class PluginWorkerRuntime {
     if (typeof filePath !== "string" || !fs.existsSync(filePath)) {
       throw new Error("Plugin-Einstiegspunkt nicht gefunden.");
     }
-    const realRoot = fs.realpathSync(this.pluginRoot);
-    const realFile = fs.realpathSync(filePath);
+    let realRoot;
+    let realFile;
+    try {
+      realRoot = fs.realpathSync(this.pluginRoot);
+      realFile = fs.realpathSync(filePath);
+    } catch {
+      // AppContainer: realpath über das Laufwerkswurzel-Verzeichnis ist
+      // gesperrt. Fallback auf absolute Pfade; ein Symlink am Einstiegspunkt
+      // wird ausdrücklich abgelehnt.
+      realRoot = path.resolve(this.pluginRoot);
+      realFile = path.resolve(filePath);
+      let stat;
+      try {
+        stat = fs.lstatSync(realFile);
+      } catch {
+        throw new Error("Plugin-Einstiegspunkt ist nicht prüfbar.");
+      }
+      if (stat.isSymbolicLink()) {
+        throw new Error("Plugin-Einstiegspunkt darf kein Symlink sein.");
+      }
+    }
     if (!isPathInside(realRoot, realFile)) {
       throw new Error("Plugin-Einstiegspunkt liegt außerhalb des Plugin-Verzeichnisses.");
     }
@@ -419,7 +438,15 @@ class PluginWorkerRuntime {
       try {
         const stat = fs.statSync(file);
         if (!stat.isFile()) return null;
-        const real = fs.realpathSync(file);
+        let real;
+        try {
+          real = fs.realpathSync(file);
+        } catch {
+          // Im AppContainer ist realpath über C:\ gesperrt; der aufgelöste
+          // absolute Pfad wird weiterhin gegen die Plugin-Wurzel geprüft.
+          real = path.resolve(file);
+          if (fs.lstatSync(file).isSymbolicLink()) return null;
+        }
         return isPathInside(realRoot, real) ? real : null;
       } catch {
         return null;

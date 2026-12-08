@@ -14,6 +14,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 
+const WinSandboxHost = require("./WinSandboxHost");
 const FilesPolicy = require("../../core/packages/FilesPolicy");
 const LogManager = require("../../core/diagnostics/logging/LogManager");
 const PluginStorage = require("../../core/plugins/PluginStorage");
@@ -108,6 +109,14 @@ class MainPluginHost {
     this.httpServer = options.httpServer || PluginHttpServer;
     this.logger = options.logger || logger;
     this.bootstrapPath = options.bootstrapPath || path.join(__dirname, "mainPluginBootstrap.js");
+    this.launcherPath = options.launcherPath || null;
+    this.electronExe = options.electronExe || null;
+    // Produktion: ausschließlich der native Windows-Launcher. Tests mit
+    // injiziertem utilityProcess dürfen den Legacy-Pfad nutzen; auf allen
+    // anderen Plattformen wird fail-closed abgelehnt.
+    this.useNativeSandbox = options.useNativeSandbox !== undefined
+      ? Boolean(options.useNativeSandbox)
+      : (process.platform === "win32" && isProductionElectron() && !options.utilityProcess);
     this.onPluginFailed = typeof options.onPluginFailed === "function" ? options.onPluginFailed : null;
     this.onPluginExited = typeof options.onPluginExited === "function" ? options.onPluginExited : null;
     this.pluginRootResolver = options.pluginRootResolver || null;
@@ -118,7 +127,11 @@ class MainPluginHost {
   }
 
   isAvailable() {
-    return isProductionElectron() && typeof this.utilityProcess?.fork === "function";
+    if (this.useNativeSandbox) return WinSandboxHost.isAvailable({ launcherPath: this.launcherPath });
+    if (!isProductionElectron()) return typeof this.utilityProcess?.fork === "function";
+    // Echter Electron-Main-Prozess ohne native Sandbox: kein ungeschützter
+    // Fork-Fallback.
+    return false;
   }
 
   /**
@@ -169,16 +182,26 @@ class MainPluginHost {
     const hostToken = crypto.randomBytes(24).toString("hex");
     let child;
     try {
-      child = this.utilityProcess.fork(this.bootstrapPath, [], {
-        env: sandboxEnv(plugin.path),
-        cwd: plugin.path,
-        stdio: "pipe",
-        serviceName: `WebRadio Plugin ${pluginId}`.slice(0, 120),
-        execArgv: [],
-        allowLoadingUnsignedLibraries: false
-      });
+      if (this.useNativeSandbox) {
+        child = new WinSandboxHost({
+          pluginId,
+          pluginPath: plugin.path,
+          bootstrapPath: this.bootstrapPath,
+          launcherPath: this.launcherPath,
+          electronExe: this.electronExe
+        }).spawn();
+      } else {
+        child = this.utilityProcess.fork(this.bootstrapPath, [], {
+          env: sandboxEnv(plugin.path),
+          cwd: plugin.path,
+          stdio: "pipe",
+          serviceName: `WebRadio Plugin ${pluginId}`.slice(0, 120),
+          execArgv: [],
+          allowLoadingUnsignedLibraries: false
+        });
+      }
     } catch (error) {
-      this.logger.error(`Plugin "${pluginId}" Utility-Prozess konnte nicht gestartet werden: ${error.message}`);
+      this.logger.error(`Plugin "${pluginId}" Sandbox-Prozess konnte nicht gestartet werden: ${error.message}`);
       return false;
     }
 
@@ -216,9 +239,15 @@ class MainPluginHost {
       const text = String(chunk).trim();
       if (text) this.logger.warn(`[plugin:${pluginId}:stderr] ${text.slice(0, 4000)}`);
     });
+    child.on?.("stdout", (line) => this.logger.debug(`[plugin:${pluginId}:stdout] ${String(line).slice(0, 4000)}`));
+    child.on?.("stderr", (line) => this.logger.warn(`[plugin:${pluginId}:sandbox] ${String(line).slice(0, 4000)}`));
+    child.on?.("verified", (info) => {
+      this.logger.info(`Plugin "${pluginId}" native Sandbox verifiziert: ${JSON.stringify(info)}`);
+    });
     child.on?.("exit", (code) => this._handleExit(host, code));
     child.on?.("error", (error) => {
-      this.logger.error(`Plugin "${pluginId}" Utility-Prozess-Fehler: ${error?.message || error}`);
+      this.logger.error(`Plugin "${pluginId}" Sandbox-Prozess-Fehler: ${error?.message || error}`);
+      if (!host.ready && !host.stopping) this._fail(host, error);
     });
 
     // Identität und Transport werden vor dem ersten RPC gebunden. Schlägt das

@@ -149,7 +149,7 @@ einen kompromittierten Chromium-Prozess.
 
 | Bedrohung | Auswirkung | Schutz / Einschränkung |
 |---|---|---|
-| Bösartiges Main-Plugin | Dateisystem-/Prozesszugriff mit Benutzerrechten, potenziell vollständige Kompromittierung | Utility-Prozess, eingeschränkter Loader, Broker-RPC, Host-Token; **keine OS-Sandbox, vm-Ausbruch möglich** |
+| Bösartiges Main-Plugin | Dateisystem-/Prozesszugriff mit Benutzerrechten, potenziell vollständige Kompromittierung | Windows: AppContainer, Low Integrity, Job Object, keine Netzwerk-Capability (13/13 Token-Probe); Linux/macOS: keine OS-Sandbox, Start fail-closed; vm-Ausbruch innerhalb des AppContainers bleibt Restrisiko |
 | Bösartiges Renderer-Plugin | Zugriff auf fremde Plugin-Daten oder Core-APIs | eigene sandboxed View, eigene Session, minimales Preload, Broker-Identität aus WebContents-ID, CSP |
 | Gefälschte Plugin-ID / fremder IPC-Aufruf | Ausführung privilegierter Operationen unter fremder Identität | Broker ignoriert übermittelte IDs; WebContents-/Host-Token-Bindung; Test A/B |
 | Fremde Assets lesen | Preisgabe von Plugin-Dateien | Token-Pfad + View-Origin-Bindung + Pfad-/Symlink-Schutz |
@@ -184,11 +184,13 @@ einen kompromittierten Chromium-Prozess.
 
 ## Verbleibende Risiken
 
-1. **Keine vollständige OS-Sandbox für Main-Plugins.** Ein Utility-Prozess
-   teilt Benutzerrechte (`AppContainer=0`, Medium Integrity `S-1-16-8192`,
-   `InJob=0`, `RestrictedSidCount=0` laut `electron-main-sandbox-probe.test.js`);
-   das Node-Permission-Modell begrenzt Dateisystem und
-   Prozesszugriffe, ist aber keine OS-Sandbox gegen beliebigen nativen Code.
+1. **OS-Sandbox nur unter Windows nachgewiesen.** Unter Windows läuft der
+   echte `MainPluginHost` im AppContainer mit Low Integrity, Job Object und
+   ohne Netzwerk-Capability (`electron-main-sandbox-probe.test.js`, 13/13).
+   Linux und macOS haben keine implementierte OS-Sandbox; dort bricht der
+   Start fail-closed ab. Innerhalb des AppContainers bleibt ein
+   vm-/Chromium-Ausbruch als Restrisiko, erreicht aber nicht mehr die
+   Benutzerrechte des Core-Prozesses.
 2. **vm-Ausbruch.** Host-Objekte im Plugin-Kontext können theoretisch genutzt
    werden, um an der Allowlist vorbei Node-Funktionen zu erreichen. Das
    Permission-Modell blockiert dann Schreibzugriffe/Prozesse außerhalb der
@@ -232,3 +234,24 @@ einen kompromittierten Chromium-Prozess.
 
 Bis dahin darf WebRadio nicht mit dem Versprechen beworben werden, dass
 Drittanbieter-Plugins vollständig sandboxed oder sicher isoliert seien.
+
+---
+
+## Phase 4 – OS-Grenze für Main-Plugins (2026-12-08)
+
+Für Windows 11 gilt zusätzlich zur vm-/Broker-Grenze:
+
+| Bedrohung | Maßnahme | Nachweis |
+| --- | --- | --- |
+| Ausbruch aus dem Plugin-Prozess | AppContainer ohne Capabilities, Low IL | Token: AppContainer=1, Integrity Low |
+| Zugriff auf Projekt/Profil/Credentials | ACLs nur für Runtime, Bootstrap, Plugin-Ordner; sonst EPERM | OS-Probe: projectFile/projectWrite/userProfileFile |
+| Direkte Netzwerkverbindung | keine `internetClient`-Capability | OS-Probe: externalTcp=EACCES |
+| Kindprozesse | Job Object, ActiveProcessLimit=1 | Token: InJob=1 |
+| Umgebungs-Injection | sanitisierte Umgebung, kein geerbtes NODE_OPTIONS | Launcher-Code + Tests |
+| Unbemerkter ungeschützter Start | Verifikationszeile vor Resume; fail-closed | electron-main-sandbox-probe 13/13 |
+| Pipe-/Handle-Missbrauch | nur stdin/stdout/stderr in der Handle-Liste | Launcher-Code |
+
+**Residualrisiken:** Electron-/V8-Schwachstellen innerhalb des Containers,
+einmalige Elevation für die Elternkette, unsignierter Launcher, keine
+Restricted SIDs. Linux/macOS sind nicht implementiert (fail-closed); sie
+dürfen nicht als verifiziert gelten.

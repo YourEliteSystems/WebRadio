@@ -200,31 +200,46 @@ async function main() {
       assert.strictEqual(ready, true);
     });
     const child = host.getHost(plugin.id)?.child;
-    assert.ok(child?.pid, "MainPluginHost liefert keine Child-PID");
+    assert.ok(child, "MainPluginHost liefert kein Child");
+    const info = await child.verification;
     const pid = child.pid;
+    assert.ok(pid, "Sandbox-Verifikation liefert keine PID");
     const token = probeToken(pid);
     appContainer = token.AppContainer ?? "unknown";
     console.log(`  MainPluginHost-PID=${pid} ${JSON.stringify(token)}`);
-    record("PROBE: AppContainer-Flag ist 0 (keine AppContainer-Sandbox)", () => {
-      assert.strictEqual(token.AppContainer, "0");
+    record("PROBE: Launcher meldet AppContainer=1", () => {
+      assert.strictEqual(info.appContainer, 1);
     });
-    record("PROBE: AppContainer-SID ist abfragbar (keine SID = keine Grenze)", () => {
-      assert.ok(typeof token.AppContainerSid === "string" && token.AppContainerSid.length > 0,
-        "AppContainerSid fehlt");
-      assert.strictEqual(token.AppContainerSid, "unknown");
+    record("PROBE: Launcher meldet AppContainer-SID", () => {
+      assert.match(String(info.appContainerSid), /^S-1-15-2-/);
     });
-    record("PROBE: Token-Integritäts-SID ist lesbar", () => {
-      assert.ok(token.Integrity, "Integritäts-SID fehlt");
-      assert.match(token.Integrity, /^S-1-16-\d+$/);
+    record("PROBE: Launcher meldet Low Integrity", () => {
+      assert.strictEqual(info.integrity, "S-1-16-4096");
     });
-    record("PROBE: Prozess ist keinem Job Object zugeordnet", () => {
-      assert.strictEqual(token.InJob, "0");
+    record("PROBE: Launcher meldet Job Object", () => {
+      assert.strictEqual(info.job, 1);
+    });
+    record("PROBE: Launcher meldet keine Netzwerk-Capability", () => {
+      assert.strictEqual(info.networkCapability, false);
+    });
+    record("PROBE: OS-Token bestätigt AppContainer=1", () => {
+      assert.strictEqual(token.AppContainer, "1");
+    });
+    record("PROBE: OS-Token bestätigt Low Integrity", () => {
+      assert.strictEqual(token.Integrity, "S-1-16-4096");
+    });
+    record("PROBE: OS-Token bestätigt Job Object", () => {
+      assert.strictEqual(token.InJob, "1");
+    });
+    record("PROBE: OS-Token bestätigt die AppContainer-SID", () => {
+      assert.match(String(token.AppContainerSid), /^S-1-15-2-/);
+      assert.strictEqual(token.AppContainerSid, info.appContainerSid);
     });
     record("PROBE: Restricted-SID-Anzahl ist lesbar", () => {
-      assert.ok(token.RestrictedSidCount, "RestrictedSidCount fehlt");
+      assert.ok(token.RestrictedSidCount !== undefined, "RestrictedSidCount fehlt");
     });
     record("PROBE: Privilegienanzahl ist lesbar", () => {
-      assert.ok(token.PrivilegeCount, "PrivilegeCount fehlt");
+      assert.ok(token.PrivilegeCount !== undefined, "PrivilegeCount fehlt");
     });
   } finally {
     try { if (host && plugin) await host.stop(plugin); } catch { /* best effort */ }

@@ -155,9 +155,34 @@ async function main() {
   const PluginStorage = require(path.join(ROOT, "electron", "core", "plugins", "PluginStorage.js"));
   const eventBus = require(path.join(ROOT, "electron", "core", "eventBus.js"));
 
+  // Seit Phase 3 ist Egress für jede Plugin-View Pflicht. Für diesen
+  // Isolations-Test wird ein bewusst minimaler Egress-Adapter verwendet:
+  // A/B erhalten ein READY-Profil, die YouTube-View ohne Egress wird
+  // verweigert. Der Adapter setzt keinen Proxy; die Views laden ihre
+  // lokalen Assets direkt (die reale Proxy-Kette wird in
+  // electron-websession-egress.test.js und electron-application-egress.test.js
+  // mit echten Proxies geprüft).
+  const profiles = new Map();
+  const egressRegistry = {
+    isEnabled: () => true,
+    isLabEnabled: () => false,
+    getLabTargetOrigins: () => [],
+    bindSessionPartition: () => {},
+    async registerWebContents(_session, webContentsId, pluginId) {
+      if (pluginId === "youtube-media-no-egress") {
+        throw new Error("Egress-Profil verweigert (kein Profil für diese View)");
+      }
+      const profile = { id: `fake-${webContentsId}`, state: "READY", port: 1, pluginId };
+      profiles.set(webContentsId, profile);
+      return profile;
+    },
+    getProfileForWebContents: (webContentsId) => profiles.get(webContentsId) || null,
+    unregisterWebContents: (webContentsId) => profiles.delete(webContentsId)
+  };
   PluginIsolationManager.initialize({
     windowManager: { getMainWindow: () => window },
-    pluginManager: { getPlugin: () => null }
+    pluginManager: { getPlugin: () => null },
+    egressRegistry
   });
   registerPluginHostHandlers();
   await PluginHttpServer.start();
@@ -198,6 +223,9 @@ async function main() {
   PluginIsolationManager.registerPluginPolicy(mediaPlugin);
   PluginHttpServer.servePlugin(mediaPlugin.manifest.id, mediaPlugin.path, mediaPlugin.manifest.capabilities);
   const mediaEntry = viewHost.ensureView(mediaPlugin);
+  // Das Egress-Gate ist asynchron; der Fehlerzustand wird im Reject-Pfad
+  // gesetzt. Vor der Prüfung muss die Promise abgewartet werden.
+  if (mediaEntry && mediaEntry.egressReadyPromise) await mediaEntry.egressReadyPromise;
   record("youtube-media-View wird ohne Egress-Profil nicht geladen", () => {
     assert.ok(mediaEntry, "View muss für die Fehleranzeige erzeugt werden");
     assert.strictEqual(mediaEntry.egressReady, false);

@@ -43,31 +43,27 @@ function hardenUtilityProcess() {
 
 hardenUtilityProcess();
 
+// Zwei Transporte:
+// 1. Electron-Utility-Prozess: process.parentPort (strukturierte Nachrichten).
+// 2. Native Windows-Sandbox: geerbte stdio-Handles, zeilenweise JSON-Objekte.
+//    Der native Launcher ersetzt parentPort durch eine kontrollierte Pipe.
 const parentPort = process.parentPort;
-if (!parentPort || typeof parentPort.on !== "function") {
-  // Kein Utility-Prozess: Dieser Einstiegspunkt darf niemals im Main-Prozess
-  // ausgeführt werden.
-  process.exit(2);
-}
-
-const runtime = new PluginWorkerRuntime({
-  send: (message) => {
-    try {
-      parentPort.postMessage(message);
-    } catch {
-      // Der Main-Prozess ist weg; der Utility-Prozess beendet sich.
-      process.exit(0);
-    }
-  }
-});
+const useParentPort = parentPort && typeof parentPort.on === "function";
 
 function send(message) {
   try {
-    parentPort.postMessage(message);
+    if (useParentPort) {
+      parentPort.postMessage(message);
+    } else {
+      process.stdout.write(`${JSON.stringify(message)}\n`);
+    }
   } catch {
+    // Der Core ist weg; der Prozess beendet sich.
     process.exit(0);
   }
 }
+
+const runtime = new PluginWorkerRuntime({ send });
 
 function handleMessage(event) {
   const message = event && Object.prototype.hasOwnProperty.call(event, "data") ? event.data : event;
@@ -139,7 +135,31 @@ function handleMessage(event) {
   }
 }
 
-parentPort.on("message", handleMessage);
+if (useParentPort) {
+  parentPort.on("message", handleMessage);
+} else {
+  let buffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (!line) continue;
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      handleMessage(message);
+    }
+    if (buffer.length > 8 * 1024 * 1024) buffer = "";
+  });
+  process.stdin.on("end", () => process.exit(0));
+  process.stdin.resume();
+}
 
 process.on("uncaughtException", (error) => {
   send({

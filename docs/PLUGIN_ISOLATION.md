@@ -70,9 +70,12 @@ Ein entschlossener Angreifer kann grundsätzlich über Host-Objekte (`Buffer`,
 `process`, RPC-Funktionen) aus dem vm-Kontext ausbrechen. Der Bootstrap härtet
 die konkret erreichbaren Vektoren (`process.kill`/`dlopen`/`binding`,
 `getBuiltinModule` für Netzwerk-/Prozessmodule, globale `fetch`/`WebSocket`),
-aber das ersetzt keine OS-Sandbox und blockiert Netzwerk nicht physisch.
-Dieses Restrisiko ist bekannt; die Main-Plugin-Isolation wird ausdrücklich als
-**teilweise** bezeichnet.
+Unter Windows blockiert der native AppContainer Netzwerk physisch (keine
+Netzwerk-Capability, Low Integrity, Job Object); Linux/macOS haben keine
+implementierte OS-Sandbox und brechen fail-closed ab. Ein vm-/Chromium-
+Ausbruch innerhalb des AppContainers bleibt ein Restrisiko; die Main-Plugin-
+Isolation wird für die nicht implementierten Plattformen ausdrücklich als
+**nicht durchgeführt** bezeichnet.
 
 ## Broker
 
@@ -222,12 +225,15 @@ enthalten noch eine allgemeine CDN-Freigabe (nur XHR, `/videoplayback`,
 
 ## Restrisiken
 
-- **Keine OS-Sandbox für Main-Plugins:** gemeinsame Benutzerrechte; das
-  Node-Permission-Modell begrenzt Dateisystemzugriffe, aber ein vm-Ausbruch
-  bleibt möglich. Die Windows-Token-Probe (`scripts/tests/electron-main-sandbox-probe.test.js`)
-  bestätigt für den tatsächlichen Utility-Prozess `AppContainer=0`,
-  `Integrity=S-1-16-8192` (Medium Integrity), `InJob=0` und `RestrictedSidCount=0`
-  (siehe [`Main-Plugin-Isolation.md`](Main-Plugin-Isolation.md)).
+- **Windows: echte AppContainer-Sandbox, Linux/macOS offen.** Unter Windows
+  startet `MainPluginHost` über den nativen Launcher im AppContainer mit Low
+  Integrity (`S-1-16-4096`), Job Object und ohne Netzwerk-Capability; die
+  OS-Token-Probe (`scripts/tests/electron-main-sandbox-probe.test.js`) bestätigt
+  `AppContainer=1`, Package-SID, `InJob=1` und keine Netzwerk-Capability
+  (siehe [`Main-Plugin-Isolation.md`](Main-Plugin-Isolation.md)). Auf Linux und
+  macOS existiert keine implementierte OS-Sandbox; der Start bricht dort
+  fail-closed ab. Ein vm-Ausbruch innerhalb des AppContainers bleibt ein
+  Restrisiko, ist aber nicht mehr gleichbedeutend mit vollen Benutzerrechten.
 - **Renderer-Sandbox ist Electron-/Chromium-Sandbox:** Sie schützt gegen
   Node-Zugriff und fremde WebContents, aber nicht gegen einen Chromium-0-day.
 - **Same-User-Dateizugriff:** Innerhalb der freigegebenen Pfade (Electron-Code,
@@ -273,3 +279,27 @@ enthalten noch eine allgemeine CDN-Freigabe (nur XHR, `/videoplayback`,
   `scripts/tests/phase2-websession-policy.test.js`,
   `scripts/tests/electron-websession-egress.test.js` und
   `scripts/tests/electron-main-sandbox-probe.test.js`.
+
+---
+
+## Phase 4 – native Windows-Sandbox (2026-12-08)
+
+Main-Plugins werden unter Windows 11 nicht mehr über
+`utilityProcess.fork`, sondern über den nativen Launcher
+`native/win-sandbox/WebRadioSandboxLauncher.exe` gestartet:
+
+- echtes AppContainer-Profil (`WebRadio.Plugin.<id>`),
+- Low Integrity (`S-1-16-4096`),
+- Job Object (`KILL_ON_JOB_CLOSE`, `ActiveProcessLimit=1`),
+- minimale, sanitisierte Umgebung ohne geerbte `NODE_OPTIONS`/Proxy-Tokens,
+- stdio-JSON-IPC über geerbte Handles (keine Named Pipe),
+- Verifikation des tatsächlichen Tokens vor dem Resume,
+- fail-closed, wenn Launcher, Profil oder Verifikation fehlen.
+
+Die vollständige Architektur, die realen Messwerte und die Grenzen stehen in
+`docs/Main-Plugin-Isolation.md`. Windows ist **BESTANDEN**; Linux und macOS
+sind **NICHT DURCHGEFÜHRT** und werden fail-closed nicht gestartet.
+
+Die alte Utility-Process-Beschreibung in diesem Dokument bleibt als
+historischer Stand erhalten; sie beschreibt **nicht** mehr den
+Produktionspfad unter Windows.

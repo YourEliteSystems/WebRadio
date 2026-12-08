@@ -490,7 +490,7 @@ class PluginViewHost {
   }
 
   /**
-   * Konfiguriert den Egress-Proxy für eine Plugin-View (nur im Labor aktiv)
+   * Konfiguriert den Egress-Proxy für eine Plugin-View (Pflicht in jeder View)
    */
   async _configureEgressProxy(entry) {
     const { pluginId, webContentsId, policy } = entry;

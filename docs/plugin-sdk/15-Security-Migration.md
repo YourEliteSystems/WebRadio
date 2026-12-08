@@ -124,7 +124,7 @@ Bei einem Rechteentzug (`plugins:revoke-permissions`) oder Policy-Wechsel:
 ### Schritt 8: Isolationsgrenzen realistisch berücksichtigen
 
 - **Renderer-Plugins:** Isoliert in eigener `WebContentsView` (`sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, eigene Origin `webradio-plugin://...`, eigener Token-Asset-Pfad `/plugins/<token>/...`).
-- **Main-Plugins:** Laufen im Electron-`utilityProcess` mit `vm`-Loader und `NODE_OPTIONS=--permission` (nur Lesezugriff auf Electron-Code und eigenen Plugin-Ordner). **Das ist keine vollständige OS-Sandbox:** Die Windows-Token-Probe (`scripts/tests/electron-main-sandbox-probe.test.js`) belegt `AppContainer=0`, Medium Integrity (`S-1-16-8192`), `InJob=0` und `RestrictedSidCount=0`.
+- **Main-Plugins (Windows):** Laufen über den nativen Launcher im AppContainer mit Low Integrity (`S-1-16-4096`), Job Object und ohne Netzwerk-Capability; die Token-Probe (`scripts/tests/electron-main-sandbox-probe.test.js`) belegt `AppContainer=1`, Package-SID, `InJob=1`, `RestrictedSidCount=0`. Auf Linux/macOS ist keine OS-Sandbox implementiert; der Start bricht dort fail-closed ab. Ein vm-/Chromium-Ausbruch innerhalb des AppContainers bleibt ein Restrisiko.
 - **Identität:** Wird immer serverseitig im Core aus `webContentsId` bzw. Host-Token ermittelt; ein `pluginId`-Parameter vom Plugin wird niemals als Identitätsbeweis akzeptiert.
 
 ---

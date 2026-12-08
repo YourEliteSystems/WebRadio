@@ -176,9 +176,28 @@ async function main() {
     });
     await window.loadURL("about:blank");
 
+    // Egress ist seit Phase 3 für jede View Pflicht. Dieser Test prüft den
+    // Main-/Renderer-Transport, nicht die Proxy-Kette; ein minimaler
+    // READY-Adapter hält die lokale View ladbar. Die echte Proxy-Kette wird
+    // in electron-application-egress/electron-websession-egress geprüft.
+    const profiles = new Map();
+    const egressRegistry = {
+      isEnabled: () => true,
+      isLabEnabled: () => false,
+      getLabTargetOrigins: () => [],
+      bindSessionPartition: () => {},
+      async registerWebContents(_session, webContentsId, pluginId) {
+        const profile = { id: `fake-${webContentsId}`, state: "READY", port: 1, pluginId };
+        profiles.set(webContentsId, profile);
+        return profile;
+      },
+      getProfileForWebContents: (webContentsId) => profiles.get(webContentsId) || null,
+      unregisterWebContents: (webContentsId) => profiles.delete(webContentsId)
+    };
     PluginIsolationManager.initialize({
       windowManager: { getMainWindow: () => window },
-      pluginManager: PluginManager
+      pluginManager: PluginManager,
+      egressRegistry
     });
     PluginIsolationManager.viewHost.attachToWindow(window);
     // Die View fragt ihren Bootstrap per IPC ab; der Handler muss vor der

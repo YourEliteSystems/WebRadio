@@ -80,6 +80,17 @@ function normalizeLabOrigins(origins) {
   return result;
 }
 
+function normalizeAllowedOrigin(raw) {
+  try {
+    const url = new URL(String(raw));
+    if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return null;
+    if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
 function sanitizeForwardHeaders(headers = {}) {
   const result = {};
   const connectionTokens = new Set(
@@ -142,6 +153,14 @@ class PluginEgressProxyWorker extends EventEmitter {
       : null;
     this.labMode = options.labMode === true;
     this.labTargetOrigins = this.labMode ? normalizeLabOrigins(options.labTargetOrigins) : new Set();
+    // Explizite Profil-Allowlist für alle externen HTTP-/CONNECT-/Upgrade-
+    // Ziele. `undefined` bedeutet Legacy-Direktkonstruktion in Unit-Tests;
+    // die Registry übergibt immer ein Array (auch leer = deny all).
+    this.allowedOrigins = options.allowedOrigins === undefined
+      ? null
+      : new Set((Array.isArray(options.allowedOrigins) ? options.allowedOrigins : [])
+        .map(normalizeAllowedOrigin)
+        .filter(Boolean));
     this.dnsOverrides = this.labMode && options.dnsOverrides && typeof options.dnsOverrides === "object"
       ? options.dnsOverrides
       : null;
@@ -406,6 +425,16 @@ class PluginEgressProxyWorker extends EventEmitter {
       return;
     }
 
+    // Zweite, proxyseitige Origin-Grenze. Chromiums webRequest deckt
+    // Service-Worker- und einige Upgrade-Pfade nicht zuverlässig ab; der
+    // Proxy darf deshalb nur Origins weiterleiten, die im Profil erlaubt sind.
+    if (!this._originAllowed(url)) {
+      this.stats.externalRejected += 1;
+      res.writeHead(403, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+      res.end("Forbidden: origin");
+      return;
+    }
+
     let addresses;
     try {
       addresses = await this.resolveAddresses(url.hostname);
@@ -417,6 +446,25 @@ class PluginEgressProxyWorker extends EventEmitter {
     }
     this.stats.externalAllowed += 1;
     this._forwardHttp(req, res, url, addresses);
+  }
+
+  _originAllowed(url) {
+    if (this.allowedOrigins === null) return true;
+    try {
+      return this.allowedOrigins.has(new URL(url).origin);
+    } catch {
+      return false;
+    }
+  }
+
+  _connectAllowed(hostname, port) {
+    if (this.allowedOrigins === null) return true;
+    for (const scheme of ["https", "wss", "http", "ws"]) {
+      try {
+        if (this.allowedOrigins.has(new URL(`${scheme}://${hostname}:${port}`).origin)) return true;
+      } catch { /* ungültige Kombination */ }
+    }
+    return false;
   }
 
   _sendDnsFailure(res, error) {
@@ -540,6 +588,14 @@ class PluginEgressProxyWorker extends EventEmitter {
       return;
     }
 
+    if (!this.labTargetOrigins.has(`http://${target.hostname}:${target.port}`) &&
+        !this._connectAllowed(target.hostname, target.port)) {
+      this.stats.connectRejected += 1;
+      socket.write("HTTP/1.1 403 Forbidden\r\nProxy-Connection: close\r\n\r\n");
+      socket.end();
+      return;
+    }
+
     let addresses;
     if (this.labTargetOrigins.has(`http://${target.hostname}:${target.port}`)) {
       addresses = [{ address: target.hostname, family: net.isIP(target.hostname) || 4 }];
@@ -626,6 +682,11 @@ class PluginEgressProxyWorker extends EventEmitter {
       return;
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") {
+      this.stats.upgradeRejected += 1;
+      this._failSocket(socket);
+      return;
+    }
+    if (!this.labTargetOrigins.has(url.origin) && !this._originAllowed(url)) {
       this.stats.upgradeRejected += 1;
       this._failSocket(socket);
       return;
@@ -730,6 +791,7 @@ function attachUtilityProcess(parentPort) {
           assetToken: message.assetToken,
           labMode: message.labMode === true,
           labTargetOrigins: message.labTargetOrigins,
+          allowedOrigins: message.allowedOrigins,
           dnsOverrides: message.dnsOverrides
         });
         const started = await worker.start();

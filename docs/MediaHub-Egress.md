@@ -202,3 +202,19 @@ Egress-Proxy bleibt bei CONNECT Ende-zu-Ende und puffert keine Bodies.
 5. Untertitel, Qualitätswahl, Vollbild und Live benötigen eine steuerbare
    Player-Schnittstelle und ein geeignetes öffentliches Testangebot.
 6. Die vollständige MediaHub-View-/Plugin-Lifecycle-Kette ist offen.
+
+---
+
+## Phase 3 – Status (2026-12-08)
+
+- Die Capability `youtube-media` bleibt eigenständig und wird nur über den
+  Broker/Policy-Pfad geprüft; sie entsteht nicht aus `youtube-iframe`.
+- Alle Plugin-Views benötigen ein Egress-Profil; MediaHub ist davon nicht
+  ausgenommen.
+- Die installierte MediaHub-Version 0.12.0 deklariert `youtube-media` nach
+  dem bisherigen Stand nicht. Ein Update-/Migrationsweg im Quellpaket ist
+  **NICHT DURCHGEFÜHRT**; die installierte Version wurde nicht manuell
+  überschrieben. Ohne Quellpaket keine stille Rechteausweitung.
+- MusicBrainz läuft über den Core-Service; echte YouTube-Wiedergabe,
+  Untertitel, Qualität, Vollbild und Live sind in dieser Umgebung
+  **NICHT AUSREICHEND NACHGEWIESEN** (kein Testkonto/Netzwerkfreigabe).
