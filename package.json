@@ -51,7 +51,7 @@
     "test:electron:sandbox-probe": "electron scripts/tests/electron-main-sandbox-probe.test.js"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.0",
+    "@eslint/js": "^10.0.1",
     "@types/node": "^25.6.0",
     "electron": "^44.4.1",
     "electron-builder": "^26.15.3",
