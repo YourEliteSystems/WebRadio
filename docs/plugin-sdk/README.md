@@ -44,8 +44,9 @@ Mit dem SDK stellst du sicher, dass dein Plugin:
 - sauber in die Anwendung integriert wird,
 - mit zukünftigen Versionen kompatibel bleibt,
 - denselben Lebenszyklus wie andere Plugins verwendet,
-- sicher auf öffentliche APIs zugreifen kann,
-- vom Anwendungskern isoliert bleibt.
+- in einer isolierten Umgebung (eigene Renderer-`WebContentsView` bzw. separater Utility-Prozess) über den Broker auf öffentliche APIs zugreift,
+- seine benötigten `permissions`, `capabilities` und exakten HTTPS-Origins explizit im Manifest deklariert,
+- vom Anwendungskern getrennt bleibt.
 
 Plugins sollten interne Anwendungskomponenten niemals direkt verändern.
 
@@ -174,6 +175,14 @@ Navigation (Seitenleiste und Bereiche)
 ↓
 
 Capabilities und Plugin-HTTP-Umgebung
+
+↓
+
+Lokalisierung
+
+↓
+
+Sicherheitsmigration (Beta.2)
 
 ↓
 

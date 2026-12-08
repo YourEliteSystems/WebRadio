@@ -34,8 +34,10 @@ PluginManager
 
 ├── PluginLoader
 ├── PluginValidator
+├── PluginPermissions & CapabilityRegistry
 ├── PluginRegistry
-└── PluginRuntime
+├── PluginRuntime
+└── PluginIsolationManager (PluginViewHost, MainPluginHost, PluginBroker, PluginWebSessionManager)
 ```
 
 Each component performs one specific task within the plugin lifecycle.
@@ -300,8 +302,7 @@ Future versions of the PluginManager may introduce:
 * Plugin dependency resolution
 * Version compatibility checks
 * Hot reloading
-* Sandboxed execution
-* Permission system
+* Full OS-level sandboxing for Main utility processes (currently process/vm/Node-permission isolated via `MainPluginHost` and `PluginBroker`)
 * Plugin marketplace integration
 
 ---

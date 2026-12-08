@@ -1,22 +1,21 @@
 # Permissions
 
-The `Permissions` service defines which capabilities a plugin is allowed to access.
+Permissions control access to core SDK services (`events`, `storage`, `settings`, `player`, `network`, etc.). They are distinct from **Capabilities** (such as `http-origin`, `external-origin`, `youtube-iframe`, `youtube-media`, `web-session`), which govern HTTP environments, origin allowlists, and specialized runtimes.
 
-Permissions protect both the user and the WebRadio application by limiting plugin access to sensitive functionality.
+Permissions protect both the user and the WebRadio application by limiting plugin access to sensitive functionality. Plugins should declare only the permissions and capabilities they actually require.
 
-Plugins should request only the permissions they actually require.
+See [Capabilities & Plugin HTTP Environment](../plugin-sdk/13-Capabilities.md) and [Security Migration (Beta.2)](../plugin-sdk/15-Security-Migration.md) for capability and migration details.
 
 ---
 
 # Responsibilities
 
-The Permissions service is responsible for:
+Core permission resolution (`PluginPermissions` and `PluginTrust`) is responsible for:
 
-* Defining plugin permissions (including the optional `media-control` permission)
-* Validating requested permissions
-* Restricting access to protected APIs
-* Improving application security
-* Informing users about plugin capabilities
+* Validating requested permissions against `VALID_PERMISSIONS`
+* Expanding legacy wildcard declarations (`*`) trust-aware and withholding sensitive rights (`player`, `media-control`, `settings`, `network`, `history`, `external-links`) outside core plugins unless approved by explicit user consent
+* Restricting access to protected broker APIs at every call site (`PERMISSION_DENIED`)
+* Tracking consent changes in `userData/plugin-consents.json` and update diffs (`approvedPermissions`)
 
 Every plugin should follow the principle of least privilege.
 
@@ -24,141 +23,58 @@ Every plugin should follow the principle of least privilege.
 
 # Permission Declaration
 
-Permissions are declared inside the plugin manifest.
+Permissions are declared inside the plugin `manifest.json`.
 
 Example:
 
 ```json
 {
     "permissions": [
-
         "storage",
-
-        "notifications",
-
-        "commands"
-
+        "events",
+        "player"
     ]
 }
 ```
 
-Plugins should only request permissions that are necessary.
+Plugins should only request permissions that are necessary. Invalid or unknown permissions are rejected by `PackageValidator`.
 
 ---
 
-# Permission Categories
+# Recognized Permissions
 
-WebRadio groups permissions into logical categories.
+`PluginPermissions.VALID_PERMISSIONS` defines the complete set of recognized permissions:
 
 ```text
-Storage
-
-Settings
-
-Notifications
-
-Commands
-
-Menus
-
-Windows
-
-Events
-
-Hooks
-
-Network
-
-Filesystem
-
-Theme
-
-Media
-
-Clipboard
-
-Developer
+events, storage, settings, theme, ui, navigation, navigation.register,
+audio, notifications, network, player, media-control, history, external-links
 ```
 
-Additional permissions may be introduced in future SDK versions.
-
----
-
-# Checking Permissions
-
-Plugins may verify whether a permission is available.
-
-### Syntax
-
-```javascript
-const allowed =
-
-context.permissions.has("storage");
-```
-
-### Returns
+Of these, six permissions are classified as `CONSENT_REQUIRED_PERMISSIONS`:
 
 ```text
-Boolean
+player, media-control, settings, network, history, external-links
 ```
+
+- **Explicit declarations:** Explicitly listed permissions remain part of the plugin's resolved manifest; adding new permissions during an update requires user confirmation (`approvedPermissions`).
+- **Legacy wildcard (`*`):** Allowed for backwards compatibility, but for third-party / user plugins outside `<appPath>/plugins/`, `player`, `media-control`, `settings`, `network`, `history`, and `external-links` stay withheld (`withheldPermissions`) until granted via `plugins:grant-permissions` in the Settings window. Revoking via `plugins:revoke-permissions` triggers a rescan and reloads the plugin without those rights.
+- **Legacy `http-origin` marker in `permissions`:** Accepted solely as a compatibility marker for local HTTP serving; external HTTP(S) access still requires explicit capabilities (`external-origin`) and exact origins (`externalOrigins`).
 
 ---
 
-# Methods
+# Inspecting Granted Rights at Runtime
 
-## has()
+A plugin cannot grant or request permissions for itself at runtime (there is no `context.permissions.request()` API). To inspect granted permissions and capabilities, use the read-only properties on `context`:
 
-Checks whether a permission has been granted.
-
-### Syntax
+### Checking Permissions and Capabilities
 
 ```javascript
-context.permissions.has("notifications");
+const hasPlayer = context.plugin.permissions.includes("player");
+const hasWebSession = context.capabilities.has("web-session");
+const canFetchApi = context.capabilities.isOriginAllowed("https://api.example.com");
 ```
 
-Returns:
-
-```text
-Boolean
-```
-
----
-
-## getPermissions()
-
-Returns every granted permission.
-
-### Syntax
-
-```javascript
-const permissions =
-
-context.permissions.getPermissions();
-```
-
-Returns:
-
-```text
-Array<String>
-```
-
----
-
-## request()
-
-Requests an optional permission.
-
-### Syntax
-
-```javascript
-await context.permissions.request(
-
-    "clipboard"
-
-);
-```
-
-Whether runtime permission requests are supported depends on the current platform and application configuration.
+See [Plugin Context](../plugin-sdk/05-Context.md) for all runtime context members (`context.plugin.permissions` and `context.capabilities.has()` / `getAll()` / `isOriginAllowed()`).
 
 ---
 
@@ -181,21 +97,25 @@ The Web Session API adds **no permission**. It is controlled by the `web-session
 
 # Protected APIs
 
-Some WebRadio services may require permissions.
+Every broker and core API call enforces its required permission and/or capability at invocation time:
 
-Example mapping:
+| Service / API | Required Permission / Capability |
+|---|---|
+| `events.*` | `events` |
+| `storage.*` | `storage` |
+| `settings.*` | `settings` (writes restricted to `plugin.<id>.*`) |
+| `ui.*` | `ui` |
+| `navigation.*` | `navigation` (or `navigation.register` for mutations) |
+| `player.*` | `player` (+ provider ownership) |
+| `mediaControls.*` | `media-control` permission + `media-controls` capability |
+| `network.fetch` | `network` permission **or** `external-origin` capability + allowed HTTPS origin |
+| `links.openExternal` | `external-links` permission (HTTPS / declared origin only) |
+| `history.*` | `history` |
+| `httpOrigin.*` / `assets.*` | `http-origin` capability |
+| `webSession.*` | `web-session` / `web-session-media` capability + `webSessionOrigins` |
+| `localization.*` | no permission required; scoped to `plugin.<id>.*` |
 
-| Service       | Required Permission |
-| ------------- | ------------------- |
-| Storage       | storage             |
-| Notifications | notifications       |
-| Commands      | commands            |
-| Menus         | menus               |
-| Windows       | windows             |
-| Network       | network             |
-| Theme         | theme               |
-
-Attempting to access a protected service without permission may result in an exception.
+Attempting to access a protected service without the required permission or capability throws `PERMISSION_DENIED` or `CAPABILITY_DENIED`.
 
 ---
 
@@ -302,22 +222,9 @@ Permissions define access to public SDK services.
 # Example
 
 ```javascript
-if (
-
-    context.permissions.has(
-
-        "notifications"
-
-    )
-
-) {
-
-    context.notifications.info(
-
-        "Plugin started."
-
-    );
-
+if (context.plugin.permissions.includes("player")) {
+    const state = await context.player.getState();
+    context.logger.info(`Current playback state: ${state?.state || "idle"}`);
 }
 ```
 
@@ -325,9 +232,8 @@ if (
 
 # See Also
 
-* PluginContext
-* Storage
-* Commands
-* Windows
-* Notifications
-* Application
+* [Plugin Context](../plugin-sdk/05-Context.md)
+* [Capabilities & Plugin HTTP Environment](../plugin-sdk/13-Capabilities.md)
+* [Security Migration (Beta.2)](../plugin-sdk/15-Security-Migration.md)
+* [Storage](../plugin-sdk/06-Storage.md)
+* [Unified Player](./UnifiedPlayer.md)

@@ -35,8 +35,45 @@ function Get-Ancestors([string]$start) {
 }
 
 if (-not $Paths -or $Paths.Count -eq 0) {
-  $paths = New-Object System.Collections.Generic.List[string]
+  $collected = New-Object System.Collections.Generic.List[string]
   foreach ($seed in @($PSScriptRoot, $env:USERPROFILE, $env:TEMP)) {
     if ($seed) {
       foreach ($ancestor in Get-Ancestors $seed) {
-     
+        if (-not $collected.Contains($ancestor)) { $collected.Add($ancestor) }
+      }
+    }
+  }
+  # Laufwerkswurzel, Benutzerprofil-Eltern und Temp-Wurzel explizit abdecken.
+  foreach ($extra in @(
+    "$env:SystemDrive\",
+    "$env:SystemDrive\Users",
+    $env:TEMP,
+    (Join-Path $env:TEMP "WebRadioSandbox")
+  )) {
+    if ($extra -and -not $collected.Contains($extra)) { $collected.Add($extra) }
+  }
+  $Paths = $collected.ToArray()
+}
+
+$grant = "*${Sid}:(X)"
+$failed = @()
+
+foreach ($path in ($Paths | Select-Object -Unique)) {
+  if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+    Write-Host "SKIP (nicht vorhanden): $path"
+    continue
+  }
+  & icacls $path /grant $grant | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    $failed += $path
+    Write-Host "FEHLER: $path"
+  } else {
+    Write-Host "OK: $path"
+  }
+}
+
+if ($failed.Count -gt 0) {
+  Write-Error ("Traverse-ACL fehlgeschlagen für: " + ($failed -join ", "))
+  exit 1
+}
+Write-Host "SANDBOX_ACL_READY"

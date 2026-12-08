@@ -2,7 +2,7 @@
 
 This chapter describes the current capability model, how plugin permissions relate to capabilities, and how the plugin HTTP environment is controlled by the core.
 
-It is written for WebRadio **1.0.8-rc.1 (Beta.2)**.
+It reflects the published Beta.2 capability and isolation model.
 
 ---
 
@@ -160,20 +160,26 @@ complete sandboxing for main plugins.
 
 ## Known Capabilities
 
-The following capabilities are currently defined by the core:
+The following 16 capabilities are currently defined by `CapabilityRegistry`:
 
 - `http-origin`
 - `local-assets`
 - `external-origin`
 - `youtube-iframe`
 - `youtube-api`
+- `youtube-media`
 - `player`
 - `media-controls`
 - `web-session`
 - `web-session-media`
-- `encrypted-media` (known, but never granted by this build)
+- `image-origin`
+- `media-origin`
+- `iframe-origin`
+- `websocket-origin`
+- `oauth-origin`
+- `encrypted-media` (known, `available: false` — never granted by this build)
 
-Unknown capabilities are always denied.
+Unknown capabilities are always rejected during validation and core policy resolution. Note also that capabilities do not auto-grant unrelated capabilities: for example, `youtube-iframe` and `youtube-api` do not imply `youtube-media`, and `web-session` does not imply typed subresource or OAuth origins.
 
 ---
 
@@ -262,10 +268,7 @@ narrower than an origin allowlist:
   `https://www.youtube.com/embed/...`; the embed frame itself is restricted
   to `/embed/` paths, not the general YouTube site.
 
-DNS resolution, private-address rejection, redirect revalidation and
-IP-pinning remain enforced by the Egress proxy/`PluginNetworkClient`. A
-direct `<video>`, script, image or iframe request to the CDN is not allowed by
-this capability. `youtube-media` does not grant any other Google origin.
+In isolated renderer views (`PluginViewHost`), the view fails closed if no active Egress profile is registered (`!egressRegistry.isEnabled()`), and `PluginViewHost` + `PluginNetworkPolicy` check the request method, host suffix, `/videoplayback` path prefix, and embed frame URL on every request and redirect. When running through the Egress proxy, DNS resolution, private-address rejection, and IP-pinning are enforced on the socket; `PluginNetworkClient` also enforces DNS/private-address rejection and IP-pinning for broker `context.network.fetch` API calls (not stream media). A direct `<video>`, script, image, iframe, or non-`/videoplayback` request to `googlevideo.com` is not allowed by `youtube-media`, and `youtube-media` grants no other Google origin. Adding `youtube-media` in a plugin update requires explicit capability approval (`approvedCapabilities`).
 
 ---
 
@@ -324,6 +327,23 @@ Limitations:
 
 - `destroy()` closes the view but keeps the persistent partition, so a provider login survives an app restart. There is no settings UI yet to delete a stored partition separately.
 - Real provider logins and playback (for example Google/YouTube Music) were not verified during development; only the session mechanics and their automated tests are covered.
+- When running in the default mode without the opt-in Egress lab proxy, top-level navigation resolves DNS and rejects private/reserved IPs, while subresources are still checked strictly against the typed exact-origin sets without subresource IP-pinning. Revoking permissions/capabilities or updating the plugin policy terminates active sessions fail-closed (`POLICY_CHANGED`).
+
+---
+
+### Typed WebSession Resource Capabilities (`image-origin`, `media-origin`, `iframe-origin`, `websocket-origin`, `oauth-origin`)
+
+All five capabilities require `web-session` and remain denied unless explicitly declared together with their matching manifest origin array:
+
+| Capability | Manifest field | Resource type | Protocol | Notes |
+|---|---|---|---|---|
+| `image-origin` | `webSessionImageOrigins` | `image` | `https://` | Combined with `webSessionOrigins` only |
+| `media-origin` | `webSessionMediaOrigins` | `media` | `https://` | Combined with `webSessionOrigins` only |
+| `iframe-origin` | `webSessionIframeOrigins` | `subFrame` | `https://` | Combined with `webSessionOrigins` only |
+| `websocket-origin` | `webSessionWebsocketOrigins` | `webSocket` | `wss://` | Restricted to declared WebSocket origins |
+| `oauth-origin` | `webSessionOauthOrigins` | `oauth` | `https://` | **Top-level navigation only** (`mainFrame`) |
+
+OAuth origins (`webSessionOauthOrigins`) are strictly isolated: they are excluded from `subFrame`, `image`, `media`, script, and broker API origin sets so a sign-in origin never turns into an embedded frame or XHR escape hatch.
 
 ---
 
@@ -371,7 +391,8 @@ Examples from the current implementation:
 - `youtube-api` requires `youtube-iframe`
 - `youtube-media` requires `youtube-iframe`
 - `web-session-media` requires `web-session`
-- `encrypted-media` requires `web-session` and is additionally marked unavailable
+- `image-origin`, `media-origin`, `iframe-origin`, `websocket-origin`, `oauth-origin` require `web-session`
+- `encrypted-media` requires `web-session` and is additionally marked `available: false`
 
 If the required base capability or permission is missing, the capability is denied. A capability marked `available: false` is never granted, regardless of its prerequisites.
 
@@ -407,19 +428,17 @@ Current properties:
 
 ---
 
-### Renderer Script Loading and the Window CSP
+### Renderer Script Loading and View CSP
 
-A plugin with `http-origin` has its renderer script loaded by the main window from:
+A renderer plugin does **not** load inside the privileged main window (`file://`). Instead, `PluginViewHost` creates a dedicated sandboxed `WebContentsView` with custom origin `webradio-plugin://p-<safe>-<hash>` and loads the plugin's renderer bundle via the local token HTTP server:
 
 ```text
 http://127.0.0.1:<port>/plugins/<token>/<renderer file>
 ```
 
-`<token>` is generated server-side per plugin and runtime. The plugin ID itself is no longer a valid path; the former route `/plugins/<pluginId>/…` answers with 404. Main serves renderer scripts only for loaded, enabled plugins. The token stays stable across a no-op rescan and is rotated when the plugin path changes or the plugin is unregistered.
+`<token>` is generated server-side per plugin and runtime. The plugin ID itself is no longer a valid path; the former route `/plugins/<pluginId>/…` answers with 404. Main serves renderer scripts only for loaded, enabled plugins, and binds the view's `webradio-plugin://` origin server-side to that plugin ID (`403` for foreign views). The token stays stable across a no-op rescan and is rotated when the plugin path changes or the plugin is unregistered.
 
-The main window itself runs on `file://`. For Chromium that loopback URL is **not** `'self'`, so a policy of `script-src 'self'` discards the module script **before** any network request is made. The plugin HTTP server is then never contacted, and the visible symptom is only a load failure.
-
-The window policy therefore lists the loopback origin explicitly (current `renderer/index.html`):
+Each plugin view receives its own dynamically generated CSP in `PluginViewHost`:
 
 ```text
 default-src 'none'
@@ -430,6 +449,7 @@ media-src 'self' blob: <plugin-token-origin>
 font-src 'self' data: <plugin-token-origin> [youtube-font-origins]
 connect-src 'self' <plugin-token-origin>
 frame-src 'self' <plugin-token-origin> [youtube-frame-origins]
+worker-src 'self' blob:
 object-src 'none'
 base-uri 'none'
 form-action 'none'
@@ -520,14 +540,16 @@ Implemented in Beta.2: each renderer plugin runs in its own sandboxed `WebConten
 
 ## What Is Not Implemented Yet
 
-The following are outside the planned scope of 1.0.8-rc.1:
+The following remain outside the current published scope:
 
 - Plugin Store
 - Theme Store
 - Online package sources
 - Remote plugin/theme installation from within the app
-- Automatic plugin/theme updates
 - Cloud synchronization
+- Full OS-level sandboxing for Main utility processes (and default production Egress rollout for all plugin/WebSession subresources)
+
+See also [Security Migration (Beta.2)](15-Security-Migration.md) for concrete migration steps and manifest examples.
 
 Implemented isolation architecture (Beta.2):
 

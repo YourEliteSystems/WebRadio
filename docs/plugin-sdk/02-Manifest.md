@@ -196,9 +196,43 @@ Future versions of the PluginManager may use this field to prevent incompatible 
 
 ---
 
+## renderer
+
+Optional path to a relative renderer script file (e.g., `renderer.js`) loaded inside the plugin's isolated `WebContentsView`. Can also be declared via `ui.entry`. Must stay inside the plugin directory without path traversal or symlinks escaping the plugin root.
+
+---
+
+## permissions
+
+Optional list of explicit core permissions requested by the plugin.
+
+Valid permissions in the current core:
+
+* `events` – subscribe to and emit plugin-namespaced events (`plugin.<id>.*`)
+* `storage` – isolated plugin storage (`context.storage`)
+* `settings` – read global settings and write only under `plugin.<id>.*`
+* `theme` – theme integration metadata
+* `ui` – register plugin views and local slots
+* `navigation` – read navigation state and register sidebar items/sections (`navigation.register` is also accepted)
+* `audio` – audio integration
+* `notifications` – notification declaration
+* `network` – perform outbound requests via `context.network.fetch` (subject to declared origins/policy)
+* `player` – read Unified Player state and register owned player providers
+* `media-control` – control playback and read URL-free media state snapshots (requires `media-controls` capability)
+* `history` – access history API where exposed
+* `external-links` – open approved HTTPS URLs via `context.links.openExternal`
+
+Sensitive permissions (`player`, `media-control`, `settings`, `network`, `history`, `external-links`) require explicit user consent when withheld (for example via legacy wildcards). Unknown permissions are rejected by package validation. For plugins outside the bundled `plugins/` directory, legacy `permissions: ["*"]` no longer grants those sensitive permissions automatically without user approval; the legacy `http-origin` entry in `permissions` is kept only as a compatibility marker for the local plugin HTTP server. New plugins should always declare only the exact permissions they need.
+
+See [Permissions](../api-reference/Permissions.md) and [Security Migration](15-Security-Migration.md) for details.
+
+---
+
 ## capabilities
 
-Optional list of core capabilities the plugin requests. Capabilities are validated and granted by the core; a plugin cannot grant them itself. Unknown capabilities are rejected.
+Optional list of core capabilities the plugin requests. Capabilities are validated and granted by the core; a plugin cannot grant or extend them itself, and unknown capabilities are rejected.
+
+Capabilities are **not** automatically derived from one another unless declared: for example, `youtube-media` requires `youtube-iframe`, but `youtube-iframe` and `youtube-api` never imply `youtube-media` on their own.
 
 ```json
 {
@@ -206,13 +240,15 @@ Optional list of core capabilities the plugin requests. Capabilities are validat
 }
 ```
 
-See [Capabilities & Plugin HTTP Environment](13-Capabilities.md) for the current list and requirements.
+Currently recognized capability IDs: `http-origin`, `local-assets`, `external-origin`, `youtube-iframe`, `youtube-api`, `youtube-media`, `player`, `media-controls`, `web-session`, `web-session-media`, `image-origin`, `media-origin`, `iframe-origin`, `websocket-origin`, `oauth-origin`, and `encrypted-media` (known, always `false` in this build).
+
+See [Capabilities & Plugin HTTP Environment](13-Capabilities.md) and [Security Migration](15-Security-Migration.md) for the full list, prerequisites, and origin rules.
 
 ---
 
 ## externalOrigins
 
-Optional list of exact external HTTPS origins the plugin needs beyond static capability origins. Only usable together with an origin-capable capability (`external-origin`, `youtube-iframe`, `youtube-api`). These origins are not automatically promoted to script/frame/XHR/image permissions in an isolated plugin view; typed capability rules still apply. `youtube-media` has no `externalOrigins` escape hatch and is declared separately.
+Optional list of exact external HTTPS origins the plugin needs beyond static capability origins. Only usable together with an origin-capable capability (`external-origin`, `youtube-iframe`, `youtube-api`). `externalOrigins` authorize brokered API calls via `context.network.fetch` (when combined with `external-origin` or `network`); they are **not** automatically promoted to script, frame, image, media, WebSession, or direct renderer `fetch()` permissions in an isolated plugin view. `youtube-media` has no `externalOrigins` escape hatch and is declared separately.
 
 ```json
 {
@@ -224,10 +260,10 @@ Optional list of exact external HTTPS origins the plugin needs beyond static cap
 Rules:
 
 * HTTPS only, exact origin (scheme + host + optional port)
-* no path, query, fragment, credentials or wildcard host
+* no path, query, fragment, credentials, underscore, or wildcard host
 * at most 32 entries
 * invalid entries reject the manifest; they never widen access
-* the list is part of the fingerprint and of the update consent: adding an origin requires explicit approval before installation
+* the list is part of the fingerprint and of the update consent (`approvedExternalOrigins`): adding an origin requires explicit user approval before installation
 
 ---
 
@@ -282,6 +318,18 @@ Rules:
 * origins are not added at runtime
 
 A manifest that requests a web-session capability without valid origins is rejected during discovery and package validation.
+
+### Typed WebSession Resource Origins
+
+Additional resource types inside an isolated WebSession must be declared in dedicated manifest fields alongside their matching capability. They are **not** inferred from `webSessionOrigins` or from one another:
+
+* `webSessionImageOrigins` (requires `image-origin`) – exact `https://` origins for `image` subresources
+* `webSessionMediaOrigins` (requires `media-origin`) – exact `https://` origins for `media` subresources
+* `webSessionIframeOrigins` (requires `iframe-origin`) – exact `https://` origins for embedded `subFrame` documents
+* `webSessionOauthOrigins` (requires `oauth-origin`) – exact `https://` origins for **top-level navigation only** during OAuth sign-in (never valid for iframes, scripts, images, media, or XHR)
+* `webSessionWebsocketOrigins` (requires `websocket-origin`) – exact `wss://` origins for `webSocket` connections
+
+Declaring any of these fields without its corresponding capability rejects the manifest during validation.
 
 ---
 
@@ -348,9 +396,10 @@ Validation includes:
 * Entry file
 * Compatibility
 * Known capabilities and their prerequisites
-* `webSessionOrigins` for web-session capabilities
+* `webSessionOrigins` and typed `webSession*Origins` fields for web-session capabilities
+* Exact `externalOrigins` syntax and count limits
 
-Plugins with invalid manifests are rejected. Changes to `permissions`, `capabilities`, `webSessionOrigins` or `externalOrigins` change the plugin fingerprint, so a rescan reloads the plugin with the new rights. The legacy wildcard `*` is trust-aware: for plugins outside the application bundle it no longer grants `player`, `media-control`, `settings`, `network`, `history` or `external-links` without an explicit user consent (see [Capabilities](13-Capabilities.md#wildcard-compatibility-)).
+Plugins with invalid manifests are rejected. Changes to `permissions`, `capabilities`, `webSessionOrigins` or `externalOrigins` change the plugin fingerprint, so a rescan reloads the plugin with the new rights and update installations require explicit user approval for newly added entries. The legacy wildcard `*` is trust-aware: for plugins outside the application bundle it no longer grants `player`, `media-control`, `settings`, `network`, `history` or `external-links` without an explicit user consent (see [Capabilities](13-Capabilities.md#wildcard-compatibility) and [Security Migration](15-Security-Migration.md)).
 
 ---
 

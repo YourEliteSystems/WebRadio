@@ -186,6 +186,18 @@ namespace WebRadio.Sandbox
             ref SECURITY_ATTRIBUTES lpSecurityAttributes, uint dwCreationDisposition,
             uint dwFlagsAndAttributes, IntPtr hTemplateFile);
 
+        [DllImport("ntdll.dll")]
+        internal static extern int NtSetSecurityObject(
+            IntPtr handle, uint securityInformation, IntPtr securityDescriptor);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        internal static extern bool InitializeSecurityDescriptor(
+            IntPtr securityDescriptor, uint revision);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        internal static extern bool SetSecurityDescriptorDacl(
+            IntPtr securityDescriptor, bool daclPresent, IntPtr dacl, bool daclDefaulted);
+
         // ── Named Pipe ───────────────────────────────────────────────────
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         internal static extern IntPtr CreateNamedPipeW(
@@ -426,6 +438,10 @@ namespace WebRadio.Sandbox
                     Console.Out.WriteLine(SidToString(_appContainerSid));
                     return 0;
                 }
+                if (args.Length == 2 && args[0] == "--setup-acl")
+                {
+                    return SetupTraverseAcls(args[1]);
+                }
                 Options options = Options.Parse(args);
                 Console.Error.WriteLine("WEBRADIO_SANDBOX_STEP parse-ok");
                 EnsureAppContainerProfile(options.Profile);
@@ -542,39 +558,179 @@ namespace WebRadio.Sandbox
         private static void GrantDirectoryAccess(string path)
         {
             string full = Path.GetFullPath(path);
-            string directory = Directory.Exists(full) ? full : Path.GetDirectoryName(full);
-            if (String.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return;
-            if (HasPackageAce(directory)) return;
+            string root = Directory.Exists(full) ? full : Path.GetDirectoryName(full);
+            if (String.IsNullOrEmpty(root) || !Directory.Exists(root)) return;
+            uint rights = NativeMethods.FILE_GENERIC_READ | NativeMethods.FILE_GENERIC_EXECUTE;
+            // Keine Vererbungspropagation: jedes Objekt erhält den ACE direkt.
+            // So bleibt die Operation auf den vorgesehenen Baum beschränkt.
+            // Bewusst ohne Vorab-Skip: ein vorhandener Traverse-ACE (X) deckt
+            // die benötigten Lese-/Ausführungsrechte nicht ab.
+            AddAceNoPropagation(root, rights, 0);
+            foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                AddAceNoPropagation(file, rights, 0);
+            foreach (string directory in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories))
+                AddAceNoPropagation(directory, rights, 0);
+        }
 
-            NativeMethods.EXPLICIT_ACCESS access = new NativeMethods.EXPLICIT_ACCESS();
-            access.grfAccessPermissions = NativeMethods.FILE_GENERIC_READ | NativeMethods.FILE_GENERIC_EXECUTE;
-            access.grfAccessMode = NativeMethods.GRANT_ACCESS;
-            access.grfInheritance = NativeMethods.OBJECT_INHERIT_ACE | NativeMethods.CONTAINER_INHERIT_ACE;
-            access.Trustee.TrusteeForm = NativeMethods.TRUSTEE_IS_SID;
-            access.Trustee.TrusteeType = NativeMethods.TRUSTEE_IS_UNKNOWN;
-            access.Trustee.ptstrName = _appContainerSid;
-
-            IntPtr newAcl;
-            uint result = NativeMethods.SetEntriesInAclW(1, new[] { access }, IntPtr.Zero, out newAcl);
-            if (result != 0)
-                throw new InvalidOperationException("ACL konnte nicht erstellt werden (" + result + ").");
+        /// <summary>
+        /// Setzt einen ACE über NtSetSecurityObject. Anders als
+        /// SetNamedSecurityInfo löst dies keine Vererbungspropagation über den
+        /// gesamten Teilbaum aus; die effektive DACL (inkl. bereits vererbter
+        /// ACEs) bleibt erhalten.
+        /// </summary>
+        private static void AddAceNoPropagation(string path, uint rights, uint inheritance)
+        {
+            IntPtr owner, group, oldDacl, sacl, descriptor;
+            uint read = NativeMethods.GetNamedSecurityInfoW(
+                path, NativeMethods.SE_FILE_OBJECT, NativeMethods.DACL_SECURITY_INFORMATION,
+                out owner, out group, out oldDacl, out sacl, out descriptor);
+            if (read != 0)
+                throw new InvalidOperationException("DACL nicht lesbar (" + read + "): " + path);
+            IntPtr newAcl = IntPtr.Zero;
+            IntPtr sd = IntPtr.Zero;
+            IntPtr handle = IntPtr.Zero;
             try
             {
-                uint set = NativeMethods.SetNamedSecurityInfoW(
-                    directory, NativeMethods.SE_FILE_OBJECT, NativeMethods.DACL_SECURITY_INFORMATION,
-                    IntPtr.Zero, IntPtr.Zero, newAcl, IntPtr.Zero);
-                if (set != 0)
+                NativeMethods.EXPLICIT_ACCESS access = new NativeMethods.EXPLICIT_ACCESS();
+                access.grfAccessPermissions = rights;
+                access.grfAccessMode = NativeMethods.GRANT_ACCESS;
+                access.grfInheritance = inheritance;
+                access.Trustee.TrusteeForm = NativeMethods.TRUSTEE_IS_SID;
+                access.Trustee.TrusteeType = NativeMethods.TRUSTEE_IS_UNKNOWN;
+                access.Trustee.ptstrName = _appContainerSid;
+                uint merged = NativeMethods.SetEntriesInAclW(1, new[] { access }, oldDacl, out newAcl);
+                if (merged != 0)
+                    throw new InvalidOperationException("ACL konnte nicht erstellt werden (" + merged + "): " + path);
+
+                sd = Marshal.AllocHGlobal(64);
+                if (!NativeMethods.InitializeSecurityDescriptor(sd, 1))
+                    throw new InvalidOperationException("Sicherheitsdeskriptor ungültig: " + path);
+                if (!NativeMethods.SetSecurityDescriptorDacl(sd, true, newAcl, false))
+                    throw new InvalidOperationException("DACL konnte nicht gesetzt werden: " + path);
+
+                NativeMethods.SECURITY_ATTRIBUTES attributes = new NativeMethods.SECURITY_ATTRIBUTES();
+                attributes.nLength = Marshal.SizeOf(typeof(NativeMethods.SECURITY_ATTRIBUTES));
+                handle = NativeMethods.CreateFileW(
+                    path, 0x40000 /* WRITE_DAC */, 0x7 /* READ|WRITE|DELETE share */,
+                    ref attributes, NativeMethods.OPEN_EXISTING,
+                    0x02000000 /* FILE_FLAG_BACKUP_SEMANTICS */, IntPtr.Zero);
+                if (handle == IntPtr.Zero || handle == new IntPtr(-1))
+                    throw new InvalidOperationException("WRITE_DAC-Handle fehlt: " + path);
+                int status = NativeMethods.NtSetSecurityObject(
+                    handle, NativeMethods.DACL_SECURITY_INFORMATION, sd);
+                if (status != 0)
+                    throw new InvalidOperationException("NtSetSecurityObject fehlgeschlagen (0x" + status.ToString("X8") + "): " + path);
+            }
+            finally
+            {
+                CloseHandleSafe(handle);
+                if (sd != IntPtr.Zero) Marshal.FreeHGlobal(sd);
+                if (newAcl != IntPtr.Zero) NativeMethods.LocalFree(newAcl);
+                if (descriptor != IntPtr.Zero) NativeMethods.LocalFree(descriptor);
+            }
+        }
+
+        /// <summary>
+        /// Ergänzt einen ACE, ohne die bestehende DACL zu ersetzen. Die alte
+        /// DACL wird als OldAcl an SetEntriesInAclW übergeben; ohne diesen
+        /// Schritt würde SetNamedSecurityInfo alle vorhandenen Rechte entfernen.
+        /// </summary>
+        private static void AddAce(string directory, uint rights, uint inheritance)
+        {
+            IntPtr owner, group, oldDacl, sacl, descriptor;
+            uint read = NativeMethods.GetNamedSecurityInfoW(
+                directory, NativeMethods.SE_FILE_OBJECT, NativeMethods.DACL_SECURITY_INFORMATION,
+                out owner, out group, out oldDacl, out sacl, out descriptor);
+            if (read != 0)
+                throw new InvalidOperationException("DACL nicht lesbar (" + read + "): " + directory);
+            try
+            {
+                NativeMethods.EXPLICIT_ACCESS access = new NativeMethods.EXPLICIT_ACCESS();
+                access.grfAccessPermissions = rights;
+                access.grfAccessMode = NativeMethods.GRANT_ACCESS;
+                access.grfInheritance = inheritance;
+                access.Trustee.TrusteeForm = NativeMethods.TRUSTEE_IS_SID;
+                access.Trustee.TrusteeType = NativeMethods.TRUSTEE_IS_UNKNOWN;
+                access.Trustee.ptstrName = _appContainerSid;
+
+                IntPtr newAcl;
+                uint result = NativeMethods.SetEntriesInAclW(1, new[] { access }, oldDacl, out newAcl);
+                if (result != 0)
+                    throw new InvalidOperationException("ACL konnte nicht erstellt werden (" + result + "): " + directory);
+                try
                 {
-                    // Kein WRITE_DAC: Der Start wird später fail-closed
-                    // scheitern, wenn die Package-SID den Pfad nicht erreicht.
-                    Console.Error.WriteLine(
-                        "WEBRADIO_SANDBOX_WARN acl " + directory + ": " + set);
+                    uint set = NativeMethods.SetNamedSecurityInfoW(
+                        directory, NativeMethods.SE_FILE_OBJECT, NativeMethods.DACL_SECURITY_INFORMATION,
+                        IntPtr.Zero, IntPtr.Zero, newAcl, IntPtr.Zero);
+                    if (set != 0)
+                        throw new InvalidOperationException("ACL abgelehnt (" + set + "): " + directory);
+                }
+                finally
+                {
+                    NativeMethods.LocalFree(newAcl);
                 }
             }
             finally
             {
-                NativeMethods.LocalFree(newAcl);
+                NativeMethods.LocalFree(descriptor);
             }
+        }
+
+        /// <summary>
+        /// Einmaliger, erhöhter Setup-Schritt (Installer). Setzt ausschließlich
+        /// nicht vererbbare Traverse-Rechte auf der Pfadkette. Es werden keine
+        /// Dateirechte und keine Vererbung verändert.
+        /// </summary>
+        private static int SetupTraverseAcls(string profileName)
+        {
+            EnsureAppContainerProfile(profileName);
+            HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<string> addAncestors = (seed) =>
+            {
+                string current = seed;
+                while (!String.IsNullOrEmpty(current))
+                {
+                    string parent = Path.GetDirectoryName(current);
+                    if (String.IsNullOrEmpty(parent) || parent == current) break;
+                    paths.Add(parent);
+                    current = parent;
+                }
+            };
+            addAncestors(AppDomain.CurrentDomain.BaseDirectory);
+            addAncestors(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            addAncestors(Path.GetTempPath());
+            string temp = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+            foreach (string extra in new[] {
+                Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
+                Path.Combine(Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), "Users"),
+                temp,
+                Path.Combine(temp, "WebRadioSandbox")
+            })
+            {
+                if (!String.IsNullOrEmpty(extra)) paths.Add(extra);
+            }
+
+            int failures = 0;
+            foreach (string path in paths)
+            {
+                if (!Directory.Exists(path))
+                {
+                    Console.Out.WriteLine("SKIP " + path);
+                    continue;
+                }
+                try
+                {
+                    if (!HasPackageAce(path)) AddAceNoPropagation(path, 0x20 | 0x80 | 0x100000, 0);
+                    Console.Out.WriteLine("OK " + path);
+                }
+                catch (Exception error)
+                {
+                    failures += 1;
+                    Console.Out.WriteLine("FAIL " + path + ": " + error.Message);
+                }
+            }
+            Console.Out.WriteLine("SANDBOX_ACL_FAILURES=" + failures);
+            return failures == 0 ? 0 : 1;
         }
 
         /// <summary>
@@ -617,53 +773,6 @@ namespace WebRadio.Sandbox
             {
                 if (aap != IntPtr.Zero) NativeMethods.LocalFree(aap);
                 if (descriptor != IntPtr.Zero) NativeMethods.LocalFree(descriptor);
-            }
-        }
-
-        private static void GrantTraverseAncestors(string path)
-        {
-            string current = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
-            while (!String.IsNullOrEmpty(current))
-            {
-                string parent = Path.GetDirectoryName(current);
-                if (String.IsNullOrEmpty(parent) || parent == current) break;
-                try
-                {
-                    GrantTraverse(parent);
-                }
-                catch (Exception error)
-                {
-                    Console.Error.WriteLine("WEBRADIO_SANDBOX_WARN traverse " + parent + ": " + error.Message);
-                }
-                current = parent;
-            }
-        }
-
-        private static void GrantTraverse(string directory)
-        {
-            NativeMethods.EXPLICIT_ACCESS access = new NativeMethods.EXPLICIT_ACCESS();
-            // FILE_TRAVERSE (0x20) | FILE_READ_ATTRIBUTES (0x80) | SYNCHRONIZE
-            access.grfAccessPermissions = 0x20 | 0x80 | 0x100000;
-            access.grfAccessMode = NativeMethods.GRANT_ACCESS;
-            access.grfInheritance = 0;
-            access.Trustee.TrusteeForm = NativeMethods.TRUSTEE_IS_SID;
-            access.Trustee.TrusteeType = NativeMethods.TRUSTEE_IS_UNKNOWN;
-            access.Trustee.ptstrName = _appContainerSid;
-            IntPtr newAcl;
-            uint result = NativeMethods.SetEntriesInAclW(1, new[] { access }, IntPtr.Zero, out newAcl);
-            if (result != 0)
-                throw new InvalidOperationException("ACL konnte nicht erstellt werden (" + result + ").");
-            try
-            {
-                uint set = NativeMethods.SetNamedSecurityInfoW(
-                    directory, NativeMethods.SE_FILE_OBJECT, NativeMethods.DACL_SECURITY_INFORMATION,
-                    IntPtr.Zero, IntPtr.Zero, newAcl, IntPtr.Zero);
-                if (set != 0)
-                    throw new InvalidOperationException("Traverse-ACL abgelehnt (" + set + "): " + directory);
-            }
-            finally
-            {
-                NativeMethods.LocalFree(newAcl);
             }
         }
 

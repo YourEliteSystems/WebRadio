@@ -126,6 +126,7 @@ nav:
       - Häufige Fragen (FAQ): plugin-sdk/12-FAQ.md
       - Fähigkeiten und Plugin-HTTP: plugin-sdk/13-Capabilities.md
       - Lokalisierung: plugin-sdk/14-Localization.md
+      - Sicherheitsmigration (Beta.2): plugin-sdk/15-Security-Migration.md
       - Plugin-Updates: PLUGIN_UPDATES.md
   - Theme-SDK:
       - Überblick: theme-sdk/README.md
@@ -150,6 +151,7 @@ nav:
       - Verhaltenskodex: CODE_OF_CONDUCT.md
       - Mitwirken: CONTRIBUTING.md
       - Sicherheitsrichtlinie: SECURITY.md
+      - Plugin-Isolation (Beta.2): PLUGIN_ISOLATION.md
       - Bedrohungsmodell: THREAT_MODEL.md
   - Dokumentation:
       - Übersetzungsplan: TRANSLATION_PLAN.md
@@ -163,6 +165,14 @@ nav:
 
 # Warn (and fail under `mkdocs build --strict`) about broken links or
 # navigation entries that do not point to a real file. Nothing is silenced.
+not_in_nav: |
+  EgressGate-Lab.md
+  EgressGate-Phase3-4-Report.md
+  Main-Plugin-Isolation.md
+  MediaHub-Egress.md
+  WebSession-Egress.md
+  YTMusic-Sidecar-Requirements.md
+
 validation:
   nav:
     omitted_files: warn

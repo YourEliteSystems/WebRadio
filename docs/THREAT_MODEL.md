@@ -120,16 +120,22 @@ keine Authentifizierung.
 
 ### Netzwerk
 
-Der Broker-Client prüft jede URL und jedes Redirect-Ziel gegen die
+Der Broker-Client (`PluginNetworkClient`) prüft jede URL und jedes Redirect-Ziel gegen die
 Plugin-Policy, löst DNS auf, lehnt private/reservierte Adressen ab und pinnt die
-geprüfte IP. Die Plugin-Session prüft zusätzlich jede tatsächliche Anfrage über
-`webRequest.onBeforeRequest`, auch direkte `fetch()`-Aufrufe aus der View.
+geprüfte IP. Die Plugin-Session (`PluginViewHost`) prüft jede tatsächliche Anfrage über
+`webRequest.onBeforeRequest`, auch direkte `fetch()`-Aufrufe aus der View, und lädt die
+View nur bei aktivem Egress-Profil (fail-closed).
 YouTube-Origins werden nur mit `youtube-iframe`/`youtube-api` freigegeben.
 Dynamische `googlevideo.com`-Ziele sind nur mit der separaten Capability
 `youtube-media` und ausschließlich für XHR auf `/videoplayback` aus dem echten
-YouTube-Embed-Frame erreichbar; DNS/IP-Prüfung und Redirect-Neubewertung
-bleiben aktiv. WebSession-Origins sind separat und keine allgemeinen
+YouTube-Embed-Frame (`/embed/...`) erreichbar; Redirect-Neubewertung
+bleibt aktiv (IP-Pinning im Egress-Proxy bzw. im Broker-Client).
+WebSession-Origins sind separat und keine allgemeinen
 API-Origins; OAuth-Origins sind ausschließlich Top-Level-Navigationen.
+WebSessions prüfen auch im Normalbetrieb ohne Egress-Proxy alle Anfragen
+typgebunden gegen ihre deklarierten Origin-Listen; nur Top-Level-Navigationen
+lösen dort DNS vor dem Laden gegen private/reservierte Adressen auf, während
+Subressourcen im Normalbetrieb kein eigenes IP-Pinning besitzen.
 
 ### Content Security Policy
 
@@ -179,7 +185,9 @@ einen kompromittierten Chromium-Prozess.
 ## Verbleibende Risiken
 
 1. **Keine vollständige OS-Sandbox für Main-Plugins.** Ein Utility-Prozess
-   teilt Benutzerrechte; das Node-Permission-Modell begrenzt Dateisystem und
+   teilt Benutzerrechte (`AppContainer=0`, Medium Integrity `S-1-16-8192`,
+   `InJob=0`, `RestrictedSidCount=0` laut `electron-main-sandbox-probe.test.js`);
+   das Node-Permission-Modell begrenzt Dateisystem und
    Prozesszugriffe, ist aber keine OS-Sandbox gegen beliebigen nativen Code.
 2. **vm-Ausbruch.** Host-Objekte im Plugin-Kontext können theoretisch genutzt
    werden, um an der Allowlist vorbei Node-Funktionen zu erreichen. Das
@@ -207,7 +215,8 @@ einen kompromittierten Chromium-Prozess.
 9. **Interne Hook-Subscriptions sind keine RPC-Methoden.** Sie werden über den
    Broker gehalten und mit dem Main-Kontext abgeräumt, unterliegen aber nicht
    den normalen RPC-Rate-Limits. Sie sind Lifecycle-Callbacks und keine
-   privilegierten Anfragen.
+   privilegierten Anfragen.
+
 
 ## Akzeptanzkriterien für eine spätere Sicherheitsfreigabe
 

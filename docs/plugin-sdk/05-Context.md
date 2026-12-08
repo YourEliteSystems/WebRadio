@@ -45,28 +45,64 @@ The context should be stored if it is needed later.
 
 ---
 
-# What the Context Provides (1.0.8-rc.1)
+# What the Context Provides
 
-In WebRadio 1.0.8-rc.1, the public plugin context provides:
+In the isolated plugin architecture (Beta.2+), the brokered plugin context exposes:
 
 ```text id="te3k6w"
 Context
 
-├── plugin
-├── version
-├── logger
-├── events
-├── storage
-├── settings
-├── ui
-├── navigation
-├── httpOrigin
-└── player
+├── plugin          (id, name, version, permissions[], capabilities[])
+├── version         (pluginAPI, application)
+├── logger          (debug, info, warn, error, fatal)
+├── events          (on, once, off, emit)
+├── storage         (exists, read, write, delete, get, set, remove, has)
+├── settings        (get, set — writes scoped to plugin.<id>.*)
+├── ui              (register/registerView/registerReactView/registerSlot, depending on runtime)
+├── navigation      (registerSection, registerItem, updateItem, removeItem, removeSection, getTree)
+├── httpOrigin      (getUrl, getPluginUrl, getBaseUrl)
+├── network         (fetch — brokered HTTP(S) client with origin & DNS/IP-pinning checks)
+├── links           (openExternal — HTTPS / declared origin external links)
+├── localization    (t, has, getLocale, getAvailableLocales)
+├── capabilities    (has, getAll, isOriginAllowed)
+├── player          (registerProvider, unregisterProvider, setActiveProvider, getState, subscribe, updateProviderState)
+├── mediaControls   (getState, getCapabilities, subscribe, requestAction)
+└── webSession      (create, getCapabilities, openLogin, load, getState, command, show, hide, reload, destroy, on*)
 ```
 
-Additional APIs may be introduced in future WebRadio releases.
+Exact permissions/capabilities granted to the plugin can be inspected via `context.plugin.permissions` and `context.capabilities.has(id)`.
 
-In this release there is **no** `context.hooks`, `context.commands`, `context.notifications` and `context.windows` as public plugin APIs.
+There is **no** `context.hooks` runtime property (hooks remain declarative lifecycle exports in Main plugins delivered via the host), and there is **no** `context.commands`, `context.notifications`, `context.windows`, or mutable `context.permissions` API.
+
+---
+
+# Network (`context.network.fetch`)
+
+External API and HTTP(S) requests must use the brokered `context.network.fetch(options)` API instead of direct `fetch()` calls inside an isolated plugin view (where `connect-src` CSP and `onBeforeRequest` block unbrokered external targets) or Node HTTP modules (which are blocked in Main plugins).
+
+Requires the `network` permission **or** the `external-origin` capability, plus matching exact HTTPS origins in `externalOrigins` (or static capability origins):
+
+```javascript
+const response = await context.network.fetch({
+    url: "https://api.example.com/v1/stations",
+    method: "GET",
+    headers: { Accept: "application/json" }
+});
+
+if (response.ok) {
+    const data = JSON.parse(response.text);
+}
+```
+
+The broker strips restricted headers (including `cookie` and `host`), validates redirects, resolves DNS, rejects private/reserved IPs, and pins the verified target IP.
+
+---
+
+# Capabilities & Links & Localization
+
+* `context.capabilities.has(id)` / `context.capabilities.getAll()` / `context.capabilities.isOriginAllowed(origin)` inspect granted capabilities and origins (read-only; a plugin cannot grant itself capabilities).
+* `context.links.openExternal(url)` opens external HTTPS links (requires `external-links`).
+* `context.localization.t(key, params)` resolves translations provisioned from the plugin manifest (`plugin.<id>.*`).
 
 ---
 
@@ -74,7 +110,7 @@ In this release there is **no** `context.hooks`, `context.commands`, `context.no
 
 Provides access to plugin-specific persistent data.
 
-In WebRadio 1.0.8-rc.1, the plugin-facing Storage API is synchronous and operates on a plugin's isolated storage file.
+The plugin-facing Storage API provides synchronous local access backed by broker persistence on an isolated storage file:
 
 Example:
 
@@ -115,9 +151,7 @@ Events allow plugins to react to application activity.
 
 # Hooks
 
-Hooks are **not** part of the current plugin-facing context in WebRadio 1.0.8-rc.1.
-
-Plugins should not rely on `context.hooks` in this release.
+Hooks are **not** attached as `context.hooks` at runtime. Supported lifecycle callbacks in Main plugins (such as `onMetadata`, `onStationChange`, `onPlay`, `onStop`, `onVolumeChange`, `onThemeChange`) are subscribed through the `MainPluginHost` / broker lifecycle bridge based on the plugin module exports.
 
 ---
 
@@ -139,14 +173,12 @@ Using the shared logger ensures consistent diagnostics and log formatting.
 
 # Settings
 
-Plugins can read and write selected global settings through `context.settings`.
-
-In WebRadio 1.0.8-rc.1, the plugin-facing Settings API is synchronous.
+Plugins can read global settings and write only within their own `plugin.<id>.*` namespace through `context.settings` (requires the `settings` permission). Protected core/security settings remain inaccessible.
 
 Example:
 
 ```javascript id="n9r4lu"
-const enabled = context.settings.get("enabled");
+const volume = context.settings.get("plugin.my-plugin.volume");
 ```
 
 Settings are managed independently from plugin storage.
@@ -166,9 +198,9 @@ These are the current public UI integration points for plugins.
 
 # Notifications
 
-Notifications are **not** part of the current plugin-facing context in WebRadio 1.0.8-rc.1.
+`context.notifications` is **not** part of the public plugin-facing context in the current release.
 
-Even though `notifications` may appear in the current permission set, there is no public `context.notifications` API to use in this release.
+Even though `notifications` remains a recognized permission ID for compatibility, there is no public `context.notifications` API to call.
 
 ---
 
@@ -216,13 +248,11 @@ Every plugin receives its own context instance.
 
 Future versions of WebRadio may extend the context with:
 
-* Network utilities
-* Theme integration
-* Package management
-* Background tasks
-* Scheduler
-* Localization
-* Permission services
+* Theme integration APIs
+* Background tasks / Scheduler
+* Managed core slot bridges for renderer plugins
+
+Existing `network`, `webSession`, `mediaControls`, `links`, and `localization` APIs are already exposed through the isolated broker context above.
 
 These additions will remain backwards compatible whenever possible.
 

@@ -187,7 +187,19 @@ Zwei Durchsetzungspunkte:
    geprüften IP für den tatsächlichen Socket.
 2. **Plugin-Session** (`webRequest.onBeforeRequest`): prüft jede tatsächliche
    Anfrage der View, inklusive direkter `fetch()`-Aufrufe und Redirects. Der
-   plugin-eigene Token-Server ist die einzige Loopback-Ausnahme.
+   plugin-eigene Token-Server ist die einzige Loopback-Ausnahme. Im aktuellen
+   Code verlangt `PluginViewHost` vor dem Laden einer View ein aktives
+   Egress-Profil (`egressRegistry.isEnabled()`); fehlt es, zeigt die View eine
+   Fehlerseite (fail-closed).
+3. **WebSessions** (`PluginWebSessionManager`): prüfen sowohl im Egress-Lab-Pfad
+   als auch im Normalbetrieb strikte typgebundene Origin-Mengen
+   (`webSessionOrigins` plus `webSessionImageOrigins`, `webSessionMediaOrigins`,
+   `webSessionIframeOrigins`, `webSessionOauthOrigins`,
+   `webSessionWebsocketOrigins`). OAuth-Origins bleiben auf Top-Level-Navigationen
+   beschränkt. Ohne aktiven Egress-Proxy prüft nur die Top-Level-Navigation DNS
+   gegen private/reservierte Adressen; Subressourcen in WebSessions besitzen im
+   Normalbetrieb kein vollständiges IP-Pinning (siehe
+   [`WebSession-Egress.md`](WebSession-Egress.md)).
 
 YouTube-Origins werden nur bei den Capabilities `youtube-iframe`/`youtube-api`
 und nur typgebunden freigegeben. Es gibt keine globale Iframe-Freigabe.
@@ -212,7 +224,10 @@ enthalten noch eine allgemeine CDN-Freigabe (nur XHR, `/videoplayback`,
 
 - **Keine OS-Sandbox für Main-Plugins:** gemeinsame Benutzerrechte; das
   Node-Permission-Modell begrenzt Dateisystemzugriffe, aber ein vm-Ausbruch
-  bleibt möglich.
+  bleibt möglich. Die Windows-Token-Probe (`scripts/tests/electron-main-sandbox-probe.test.js`)
+  bestätigt für den tatsächlichen Utility-Prozess `AppContainer=0`,
+  `Integrity=S-1-16-8192` (Medium Integrity), `InJob=0` und `RestrictedSidCount=0`
+  (siehe [`Main-Plugin-Isolation.md`](Main-Plugin-Isolation.md)).
 - **Renderer-Sandbox ist Electron-/Chromium-Sandbox:** Sie schützt gegen
   Node-Zugriff und fremde WebContents, aber nicht gegen einen Chromium-0-day.
 - **Same-User-Dateizugriff:** Innerhalb der freigegebenen Pfade (Electron-Code,
@@ -251,6 +266,10 @@ enthalten noch eine allgemeine CDN-Freigabe (nur XHR, `/videoplayback`,
   zwei WebContentsViews, getrennten Partitionen, Sandbox-Preferences,
   HTTP-Asset-Origin-Bindung, Provider-Ownership, Utility-Prozess,
   Node-Permission-/Prozess-Härtung und Rapid-disable/enable-Race-Test.
-- Renderer-CSP-/Session-Tests und Main-Plugin-Netzwerkzugriffe sind nur
-  teilweise automatisiert; sichtbare GUI-, YouTube-, OAuth- und Radio-Läufe
-  wurden auf diesem Host nicht durchgeführt.
+- **Renderer-CSP-/Session- und WebSession-Subressourcen-Grenzen:**
+  Ohne aktivierten Egress-Proxy bleibt bei WebSession-Subressourcen ein
+  DNS-Rebinding-Restpfad ohne IP-Pinning bestehen; sichtbare GUI-, YouTube-,
+  OAuth- und Radio-Läufe auf diesem Host wurden nicht durchgeführt. Siehe auch
+  `scripts/tests/phase2-websession-policy.test.js`,
+  `scripts/tests/electron-websession-egress.test.js` und
+  `scripts/tests/electron-main-sandbox-probe.test.js`.

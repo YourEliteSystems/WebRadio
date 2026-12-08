@@ -140,17 +140,17 @@ Store only information that must persist.
 
 ---
 
-# Respect User Settings
+# Respect User Settings and Security Boundaries
 
-Plugins should never ignore user preferences.
+Plugins must follow least privilege and respect the user's consent and security choices:
 
-Examples include:
+* Declare only required `permissions`, `capabilities`, and exact HTTPS origins (`externalOrigins`, `webSessionOrigins`, and typed `webSession*Origins`). Do not use `permissions: ["*"]` for new plugins.
+* Use `context.network.fetch(...)` via the Broker instead of direct `fetch()` in isolated views (`connect-src` CSP blocks unbrokered external fetches) or direct Node network modules.
+* Use `context.webSession` for external web logins and streaming web apps rather than embedding external pages directly in your plugin UI view.
+* Never rely on auto-derived capabilities (for example, declare `youtube-media` explicitly if your YouTube embed relies on dynamic stream chunks) and check optional capabilities with `context.capabilities.has(...)` (such as `encrypted-media`, which currently returns `false`).
+* Handle `POLICY_CHANGED` or revoked rights cleanly and clean up active WebSessions, providers, and event subscriptions on `onDisable`/`destroy`.
 
-* Theme selection
-* Language
-* Privacy options
-
-In WebRadio 1.0.8-rc.1 gibt es **keine** öffentliche `context.notifications`-API. Plugins sollten daher nicht auf plugin-gesendete Benachrichtigungen als Hauptfunktion aufbauen.
+Note that there is no public `context.notifications` API in this release, so plugins should not rely on plugin-triggered OS notifications as a primary feature.
 
 ---
 
@@ -253,7 +253,11 @@ Testing improves both stability and user experience.
 Before publishing, ensure that your plugin:
 
 ```text id="mjlwmg"
-✓ Valid manifest
+✓ Valid manifest with minimal explicit permissions & capabilities
+
+✓ Exact HTTPS origins (`externalOrigins` / `webSessionOrigins`), no wildcards
+
+✓ Uses `context.network.fetch` / Broker API instead of direct external `fetch()`
 
 ✓ Stable ID
 

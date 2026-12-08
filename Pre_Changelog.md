@@ -1243,3 +1243,52 @@ Der zweite Audit fand einen Rechteentzug, der nur beim erneuten `create()` wirks
 
 **Tatsächlicher Umsetzungsstatus**
 **PHASE 3 TEILWEISE BESTANDEN**, **PHASE 4 NICHT ABGESCHLOSSEN**. Keine Produktionsfreigabe.
+
+
+## 2026-12-08 19:34 – Öffentliche Read-the-Docs-Dokumentation auf veröffentlichten Beta.2-Sicherheitsstand aktualisiert
+
+**Ausführender Agent:** Antigravity
+
+**Phase und Arbeitsschritt:** Dokumentation / Read the Docs (Commit `9c238c66a5b717e295e3e8cf6e5ca8be89e271ee`, Branch `main`).
+
+**Betroffene Dateien**
+- `docs/plugin-sdk/README.md`
+- `docs/plugin-sdk/02-Manifest.md`
+- `docs/plugin-sdk/05-Context.md`
+- `docs/plugin-sdk/10-BestPractices.md`
+- `docs/plugin-sdk/12-FAQ.md`
+- `docs/plugin-sdk/13-Capabilities.md`
+- `docs/plugin-sdk/15-Security-Migration.md` (neu)
+- `docs/api-reference/Permissions.md`
+- `docs/architecture/07-PluginManager.md`
+- `docs/PLUGIN_ISOLATION.md`
+- `docs/THREAT_MODEL.md`
+- `mkdocs.yml`
+- `Pre_Changelog.md`
+
+**Beschreibung der Änderungen**
+- Aktualisierte alle betroffenen Plugin-SDK-, API-, Architektur-, Isolations- und Bedrohungsmodell-Seiten auf Basis der tatsächlich im Stand `9c238c6` (`main`) implementierten Prüfungen (`CapabilityRegistry`, `PluginIsolationPolicy`, `PluginNetworkPolicy`, `PluginViewHost`, `PluginWebSessionManager`, `PluginBroker`, `PluginTrust`, `PluginPermissions`, `PluginOrigins`, `PackageValidator`, `UpdateManifest`).
+- Alle 16 bekannten Capabilities aus `CapabilityRegistry` (inklusive `youtube-media` sowie `image-origin`, `media-origin`, `iframe-origin`, `websocket-origin` und `oauth-origin`) und alle 14 gültigen Permissions aus `PluginPermissions` konsistent dokumentiert; veraltete `1.0.8-rc.1`-Stände und nicht existierende APIs (`context.permissions.request`, `context.notifications`, nicht vorhandene Permission-Namen) aus `05-Context.md`, `10-BestPractices.md`, `12-FAQ.md` und `Permissions.md` entfernt.
+- Neue Seite `docs/plugin-sdk/15-Security-Migration.md` mit Schritt-für-Schritt-Migrationsanleitung, Prüftabelle, Broker-API-Beispiel (`context.network.fetch`) und zwei gegen Core-Validatoren geprüften vollständigen Manifest-Beispielen erstellt und in `mkdocs.yml` eingebunden.
+- Defekten Ankerlink `13-Capabilities.md#wildcard-compatibility-` in `02-Manifest.md` korrigiert sowie `PLUGIN_ISOLATION.md` und `not_in_nav` für interne Labor-/Phasenberichte in `mkdocs.yml` ergänzt, sodass `mkdocs build --strict` wieder fehlerfrei baut.
+
+**Ziel und Begründung**
+Externe Plugin-Entwicklerinnen und -Entwickler benötigen auf Read the Docs eine korrekte Spezifikation der restriktiven Sicherheitsänderungen (Capabilities vs. Permissions, `youtube-media`, `externalOrigins`, `context.network.fetch`, `webSession` mit typgebundenen Origin-Listen, Update-Zustimmung und Isolationsgrenzen ohne Übertreibung der fehlenden OS-Sandbox).
+
+**Sicherheitsauswirkung**
+- Nur Dokumentation und `mkdocs.yml`-Navigation; keine Änderung am Laufzeitcode.
+- Ehrliche Abgrenzung von Main-Plugin-Isolation (`AppContainer=0`, Medium Integrity, keine OS-Sandbox) und WebSession-Subressourcen ohne Egress-IP-Pinning beibehalten.
+
+**Funktionsauswirkung**
+- Keine Codeänderung in Electron/Renderer.
+- Lokale Python-Abhängigkeit `mkdocs-material==9.7.7` (gemäß `docs/requirements.txt`) für den `mkdocs build --strict`-Nachweis nachinstalliert.
+
+**Ausgeführte Tests**
+- `mkdocs build --clean --config-file mkdocs.yml --strict`: **BESTANDEN** (Exit 0, 0 Warnungen).
+- Validierung aller vollständigen Manifest-Beispiele in `docs/plugin-sdk/15-Security-Migration.md` und `docs/plugin-sdk/02-Manifest.md` gegen `PackageValidator.validatePlugin`, `PluginValidator.validate`, `PluginPermissions`, `PluginOrigins`, `PluginWebSessionManager.validateManifest` und `PluginIsolationPolicy.resolveIsolationPolicy`: **BESTANDEN**.
+
+**Einschränkungen**
+- Keine Commits, Pushes oder Releases durchgeführt; Read-the-Docs-Remote-Deployment wird erst nach Commit/Push durch das Repository-Team ausgelöst.
+
+**Tatsächlicher Umsetzungsstatus**
+Dokumentationsaktualisierung vollständig umgesetzt und mit `mkdocs build --strict` sowie Validator-Checks geprüft. Keine Codeänderungen außerhalb der Dokumentation.

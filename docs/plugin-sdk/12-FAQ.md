@@ -143,19 +143,41 @@ This keeps logs consistent with the rest of WebRadio.
 
 # How do I support multiple languages?
 
-Store translations inside a dedicated `locales/` directory.
+Declare translations directly in `manifest.json` under `localization` (`de-DE`, `en-US`) and resolve keys at runtime via `context.localization.t(key, params)`.
 
-Example:
+See [Localization](14-Localization.md) for schema rules and examples.
 
-```text
-locales/
+---
 
-├── en.json
-├── de.json
-└── fr.json
-```
+# Why are external `fetch()` calls blocked in my plugin view?
 
-Future SDK versions may provide localization helpers.
+In isolated renderer views, `connect-src` in the Content Security Policy and `session.webRequest.onBeforeRequest` block direct `fetch()` calls to external origins so plugins cannot bypass broker checks or rate limits.
+
+Use `context.network.fetch({ url, method, headers, body })` instead, declare `external-origin` (or `network`) and the exact HTTPS API origins in `externalOrigins`.
+
+---
+
+# Why does YouTube playback fail when only `youtube-iframe` is declared?
+
+`youtube-iframe` and `youtube-api` only permit the YouTube player scripts/frames/static assets. Streaming video/audio chunks from `.googlevideo.com/videoplayback` requires the separate opt-in capability `youtube-media` (plus an active `https://www.youtube.com/embed/...` frame context and active Egress profile in the plugin view).
+
+---
+
+# Why are my `externalOrigins` blocked for `<img>`, `<video>`, `<iframe>`, or WebSessions?
+
+Origins are strictly separated by context and resource type:
+
+* `externalOrigins` only grants brokered `context.network.fetch` API calls (`external-origin` / `network`).
+* WebSessions use `webSessionOrigins` (`web-session`) plus separate typed fields for subresources (`webSessionImageOrigins` + `image-origin`, `webSessionMediaOrigins` + `media-origin`, `webSessionIframeOrigins` + `iframe-origin`, `webSessionOauthOrigins` + `oauth-origin`, `webSessionWebsocketOrigins` + `websocket-origin`).
+* OAuth origins are restricted to top-level navigation and never permit iframes, images, media, or API XHR.
+
+See [Security Migration (Beta.2)](15-Security-Migration.md) for a complete upgrade guide.
+
+---
+
+# Why are sensitive permissions missing with `permissions: ["*"]`?
+
+Outside the bundled core `plugins/` directory, legacy wildcard `*` only grants the harmless baseline permissions automatically. Sensitive permissions (`player`, `media-control`, `settings`, `network`, `history`, `external-links`) stay withheld until explicitly approved by the user, or until your manifest declares only the specific permissions it actually needs.
 
 ---
 
