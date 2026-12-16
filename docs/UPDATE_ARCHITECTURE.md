@@ -27,7 +27,7 @@ Unverändert gilt:
 
 - GitHub Releases bleibt die einzige Quelle für Versionen, Artefakte und
   Release-Metadaten.
-- Die Kanäle `stable`, `beta` und `alpha` bleiben vollständig erhalten.
+- Die vier Kanäle `stable`, `rc`, `beta` und `alpha` bleiben vollständig erhalten.
 - Die Provider-Auswahl ist **kanalunabhängig**; es findet kein impliziter
   Kanalwechsel statt.
 - Bestehende Sicherheitsmechanismen (SHA-512 aus den Release-Metadaten,
@@ -269,7 +269,7 @@ eine serialisierbare Auswahl:
   requiresElevation: false,
   channel: "stable",
   channelIndependent: true,
-  channels: ["stable", "beta", "alpha"],
+  channels: ["stable", "rc", "beta", "alpha"],
   reason: null,
   suggestion: null,
   manualUpdate: null
