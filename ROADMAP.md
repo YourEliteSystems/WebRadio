@@ -35,7 +35,13 @@ v1.0.8-rc.1
 Current Release Stage
 
 ```text
-Release Candidate (Beta.2)
+Release Candidate 1 (RC1)
+```
+
+Last Stable Version
+
+```text
+v1.0.7
 ```
 
 Project Status
@@ -44,49 +50,83 @@ Project Status
 Active Development
 ```
 
+The v1.0.8-rc.1 release was published as a GitHub pre-release on 2026-11-12. It is not a stable release.
+
 ---
 
 # Current Milestone
 
-## Version 1.0.8 (Beta.2 Release Candidate)
+## Version 1.0.8 — Release Candidate 1
 
-Implemented in the current development line:
+The v1.0.8 development line contains the following implemented foundations and features:
+
+### Core & Playback
 
 * Unified Player (PlayerManager, Provider system, RadioProvider, MediaHubProvider)
 * Plugin System (PluginManager, PluginLoader, PluginRuntime, PluginContext, PluginAPI)
 * Capability System (CapabilityRegistry, validation and enforcement)
 * Plugin HTTP Environment (core-controlled localhost HTTP server for plugins)
-* Update Channels (alpha / beta / latest with centralized channel detection)
 * Theme System (ThemeManager, ThemeLoader, ThemeValidator, built-in and user themes)
 * Diagnostics (BootupDiagnostics, crash reports, logging)
-* Plugin SDK, Theme SDK and API Reference documentation
-* **Plugin Isolation (Beta.2):** sandboxed `WebContentsView` per renderer plugin, utility-process host for main plugins, central identity/capability broker, per-plugin CSP and network origin policy, token/view-origin binding, attack and Electron integration tests
 
-Still in progress:
+### Plugin Security & Isolation
+
+* Sandboxed `WebContentsView` per renderer plugin
+* Utility-process host for main-process plugins
+* Central identity and capability broker
+* Per-plugin Content Security Policy and network-origin policy
+* Token/view-origin binding
+* Security and Electron integration tests
+* Native Windows sandbox host (`WinSandboxHost`) and sandbox launcher integration in the post-RC development line
+* Additional Windows sandbox bootstrap, OS-boundary and production egress tests
+
+The native Windows sandbox work was added to `main` after the RC1 release. Its presence in the development branch does not mean it was included in the published RC1 artifacts.
+
+### Localization & Update System
+
+* Localization engine for Core, plugins and themes
+* German and English language catalogs with English fallback
+* Runtime language switching without restarting the application
+* Persisted language selection and system-language option
+* Plugin Localization API with plugin-scoped namespaces
+* Localized theme metadata (name and description)
+* Four distinct release channels: Alpha, Beta, Release Candidate and Stable
+* Semantic version comparison including pre-releases
+* Plugin update checks with manifest and catalog validation
+* SHA-256 integrity checks and signature verification
+* Path validation, atomic replacement and rollback handling
+* Localized update metadata and update notices
+
+### SDK & Documentation
+
+* Plugin SDK, Theme SDK and API Reference documentation
+* Public documentation for plugin isolation, capabilities and security migration
+* Threat model and plugin-isolation documentation
+
+Still requiring ongoing work:
 
 * Documentation consistency across all chapters
-* Examples and tutorials
+* More complete examples and practical tutorials
+* Continued cross-platform validation of security and plugin isolation
 
-Status:
-
-```text
-█████████████████░░░ 90%
-```
+The published RC1 remains a pre-release. Changes committed to `main` after its publication are part of ongoing development and must not automatically be considered part of the RC1 release.
 
 ---
 
-# Explicitly Not Implemented (v1.0.8-rc.1)
+# Explicitly Not Implemented
 
-The following features are **not** part of the current release. The Capability System is designed as the foundation for them, but the features themselves do not exist yet:
+The following features are not part of the current v1.0.8 release line unless explicitly stated above:
 
 * Plugin Store / Marketplace
 * Theme Store
 * Online package sources
 * Remote plugin or theme installation from within the app
-* Automatic plugin or theme updates
+* Automatic theme updates
 * Cloud synchronization
 
-> The Capability System allows a future installer to show a permission and security overview based on a plugin manifest. The installer and store themselves are **not implemented**.
+The plugin update functionality already implemented in the v1.0.8 development line must be distinguished from the broader, generic package-management architecture planned for v1.1.
+
+The Capability System provides the foundation for permission and security overviews. It does not by itself provide a store or remote package installer.
 
 ---
 
@@ -95,6 +135,8 @@ The following features are **not** part of the current release. The Capability S
 ## v1.1 — Extension & Package Architecture
 
 The focus of v1.1 is to establish a clean, generic foundation for managing plugins and themes without requiring Core changes for individual extensions.
+
+This milestone generalizes package handling across extension types. It is not a repetition of the plugin-specific update checks already present in v1.0.8.
 
 ### Plugin & Package Management
 
@@ -106,20 +148,22 @@ The focus of v1.1 is to establish a clean, generic foundation for managing plugi
 * App-bundled and user-installed packages
 * User package directories under the WebRadio user data directory
 * Legacy `plugin.json` and `theme.json` compatibility
-* Generic install / update / remove lifecycle
+* Generic install / update / remove lifecycle for packages
 * Plugin activation and deactivation
 * Plugin version and runtime status
 * Package lifecycle events
 * Permission enforcement before exposing plugin capabilities
+* Consistent package handling for plugins and themes
 
-### Plugin Updates
+### Package Updates
 
-* Installed plugin version information
+* Integrate existing plugin update capabilities into the generic package architecture
+* Installed package version information
 * Available-version information
-* Plugin update handling
-* Dedicated plugin update management
+* Dedicated package update management
 * Foundation for future "Update all" functionality
 * Preparation for rollback-safe updates where practical
+* Define how theme updates use the same package lifecycle
 
 ### Future Package Sources
 
@@ -130,7 +174,7 @@ The architecture should allow additional package sources without changing the Co
 * HTTP source
 * Future WebRadio package/store source
 
-Remote stores and automatic online updates remain future functionality and are **not** part of the initial v1.1 implementation.
+Remote stores and automatic online package discovery remain future functionality and are not part of the initial v1.1 implementation.
 
 ### SDK & Documentation
 
@@ -138,6 +182,7 @@ Remote stores and automatic online updates remain future functionality and are *
 * Document package and lifecycle APIs
 * Keep Core generic and independent of individual community plugins
 * Preserve backward compatibility wherever practical
+* Provide practical examples for plugin and theme developers
 
 ---
 
@@ -178,8 +223,9 @@ Remote stores and automatic online updates remain future functionality and are *
 * Stable SDK
 * Stable Theme API
 * Plugin Marketplace
-* Automatic Plugin Updates
-* Automatic Theme Updates
+* Theme Marketplace
+* Automatic plugin updates
+* Automatic theme updates
 * Cloud Synchronization
 * Multiple Audio Backends
 * Localization
@@ -189,6 +235,8 @@ Remote stores and automatic online updates remain future functionality and are *
 ---
 
 # Documentation Progress
+
+The following reflects the documented state of the project. Examples and tutorials remain areas for improvement.
 
 ```text
 README                ██████████ 100%
@@ -237,7 +285,7 @@ Before contributing, please read:
 
 # Future Ideas & Waiting List
 
-The following ideas are intentionally kept on the roadmap and are **not immediate development tasks**.
+The following ideas are intentionally kept on the roadmap and are not immediate development tasks.
 
 ### Community Extensions
 
