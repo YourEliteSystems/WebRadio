@@ -292,6 +292,7 @@ The following ideas are intentionally kept on the roadmap and are not immediate 
 * Further integration of complex third-party/community plugins with the stable Plugin SDK
 * Community plugin compatibility testing against the finalized package architecture
 * Community theme compatibility testing against the finalized package architecture
+* MediaHub-specific customization and hands-on validation (kept on the waiting list; not part of v1.1)
 
 ### Platform & Product Ideas
 
