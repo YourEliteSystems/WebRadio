@@ -67,15 +67,15 @@ Sie umfasst unter anderem:
 
 # 🛣️ Roadmap
 
-Aktuelle Schwerpunkte:
+Der aktuelle Entwicklungsstand und alle geplanten Funktionen sind in der zentralen [Roadmap](../ROADMAP.md) dokumentiert.
 
-* Stabilisierung des Kerns
-* Dokumentation
-* Verbesserungen der Benutzeroberfläche
-* Plugin-SDK
-* Theme-SDK
+## Nächste Meilensteine
 
-Künftige Versionen sollen weitere Verbesserungen der Benutzerfreundlichkeit und zusätzliche Erweiterungsmöglichkeiten bieten.
+* **v1.1 – Extension & Package Architecture:** generischer Package Loader, Validator, Registry und Installer; Verwaltung von integrierten und benutzerinstallierten Plugins und Themes; Installieren, Aktualisieren und Entfernen; Aktivieren und Deaktivieren; Versions- und Laufzeitstatus; Lifecycle-Events; Integration der bestehenden Plugin-Updates in die gemeinsame Paketverwaltung.
+* **v1.2 – User Experience & SDK:** verbesserte Einstellungen, Theme-Unterstützung und Plugin-Verwaltung, Performance-Verbesserungen sowie zusätzliche Plugin- und Theme-APIs.
+* **v1.3 – Plattform & Funktionen:** Verbesserungen für Linux, macOS und Windows, Synchronisierung, erweiterter Radio Browser und Metadaten.
+
+Plugin- und Theme-Stores, Online-Paketquellen, Remote-Installation und Cloud-Synchronisierung bleiben Zukunftsziele und sind nicht Bestandteil der initialen v1.1-Umsetzung. Die Roadmap enthält außerdem langfristige Ziele und eine separate Warteliste.
 
 ---
 
