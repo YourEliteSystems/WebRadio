@@ -65,7 +65,7 @@ Zeige deinen aktuellen Sender und Songtitel direkt in Discord.
 Speichere Sender und finde kürzlich gehörte Stationen schnell wieder.
 
 ### 🔄 Update-Kanäle
-Wähle zwischen **Stable**, **Beta** und **Alpha** – direkt über die Einstellungen.
+Wähle zwischen **Stable**, **Release Candidate**, **Beta** und **Alpha** – direkt über die Einstellungen.
 
 ---
 
@@ -346,11 +346,14 @@ Der Core bleibt dabei möglichst generisch. Erweiterungen wie MediaHub-Funktione
 
 ## 🔄 Update-System
 
-WebRadio unterstützt drei Update-Kanäle:
+WebRadio unterstützt vier getrennte Update-Kanäle:
 
-- **Stable** – reguläre Releases
-- **Beta** – Beta- und stabile Releases
-- **Alpha** – Alpha-, Beta- und stabile Releases
+- **Stable** – ausschließlich stabile Releases
+- **Release Candidate (RC)** – RC- und stabile Releases
+- **Beta** – Beta-, RC- und stabile Releases
+- **Alpha** – Alpha-, Beta-, RC- und stabile Releases
+
+Die Kanalauswahl wird gespeichert und gilt für manuelle sowie automatische Update-Prüfungen. Ein Kanalwechsel erfolgt nicht automatisch. Ein Downgrade wird nicht als reguläres Update angeboten.
 
 Die Auswahl wird in den Einstellungen gespeichert und wirkt ohne Neustart auf manuelle und automatische Update-Prüfungen.
 
