@@ -24,8 +24,9 @@ WebRadio besitzt ein modernes Plugin-System. Die Dokumentation beschreibt das Ko
 ## Community Plugins
 
 - **Extern**: Von Drittanbietern entwickelt
-- **Marketplace**: Über Plugin-Marketplace verteilt
-- **Manuell installierbar**: Benutzer installieren Plugins selbst
+- **Verteilung heute:** Community-Plugins werden derzeit außerhalb eines integrierten Plugin-Marktplatzes bereitgestellt; eine integrierte Paketinstallation ist Teil der geplanten Paketarchitektur.
+- **Marketplace:** Ein Plugin-Marktplatz ist ein langfristiges Ziel und noch nicht implementiert.
+- **Manuelle Installation:** Bis zur Bereitstellung einer einheitlichen Paketverwaltung erfolgt die Installation außerhalb eines integrierten Store-Workflows.
 - **PluginAPI**: Nutzen dieselbe PluginAPI wie Integrationen
 
 ---
