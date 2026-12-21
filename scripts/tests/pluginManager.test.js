@@ -479,7 +479,9 @@ test("Test 11 – Runtime-Manifest gilt, install.json bleibt Installationsmetada
     assert.ok(discovered, "Plugin muss über plugin.json gefunden werden");
     assert.strictEqual(discovered.version, "1.0.0", "Runtime-Manifest muss gelten");
     assert.strictEqual(discovered.main, "main.js");
-    assert.strictEqual(discovered.path, dir);
+    // StorageManager kanonisiert den userData-Pfad (z. B. Windows-Kurzpfad
+    // RUNNER~1 → runneradmin); der Test vergleicht daher ebenfalls kanonisch.
+    assert.strictEqual(discovered.path, fs.realpathSync.native(dir));
 
     const result = PluginManager.reloadPlugins();
     assert.ok(result.added.includes("install-trap"));

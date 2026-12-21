@@ -52,7 +52,11 @@ const fakeIpcMain = {
     }
 };
 
-const userDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "wbr-splash-test-"));
+// Kanonischer Pfad, damit Vergleiche mit der App auch bei Windows-Kurzpfaden
+// (z. B. RUNNER~1) übereinstimmen.
+const userDataRoot = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), "wbr-splash-test-"))
+);
 
 let quitCalls = 0;
 const shellCalls = { openPath: [], showItemInFolder: [] };

@@ -32,7 +32,21 @@ Eintrags-, Import- und `loadedUrls`-Prüfungen des SCSS-Compilers vergleichen je
 **Grund und Ziel der Änderung:**
 Auf Windows-CI-Runnern meldete der Compiler bei gültigen Themes fälschlich „SCSS import escapes theme directory“; fünf Tests schlugen fehl.
 
-### Änderung 3: Kontoverknüpfung – Geräte-Limit, Offline-Trennen und CodeQL-Hinweis
+### Änderung 3: Weitere Windows-Pfadvergleiche und Linux-Electron-Sandbox in der CI
+
+**Betroffene Komponenten:**
+- `scripts/tests/pluginManager.test.js`
+- `scripts/tests/package-system.test.js`, `scripts/tests/package-integration.test.js`
+- `scripts/tests/splash-window.test.js`, `scripts/tests/beta2-security.test.js`
+- `.github/workflows/ci.yml`
+
+**Beschreibung der Änderung:**
+Tests vergleichen Pfade jetzt kanonisch über `fs.realpathSync.native` bzw. legen ihre temporären Wurzeln kanonisch an, damit Windows-Kurzpfade (`RUNNER~1`) nicht zu Fehlvergleichen mit den kanonisierten App-Pfaden führen. Betroffen sind PluginManager-Test 11, Package-System, Package-Integration, Splash-Window und der Symlink-Test in Beta.2-Security. Der Ubuntu-CI-Job setzt vor dem Electron-Splash-Smoke-Test die erwarteten Rechte (`root:root`, Modus `4755`) auf `node_modules/electron/dist/chrome-sandbox`; zuvor brach Electron auf dem GitHub-Runner wegen des nicht konfigurierten SUID-Sandbox-Helfers ab. Keine Änderung an der Anwendungsfunktionalität.
+
+**Grund und Ziel der Änderung:**
+Die Windows- und Linux-CI-Prüfungen sollen vollständig und reproduzierbar grün laufen.
+
+### Änderung 4: Kontoverknüpfung – Geräte-Limit, Offline-Trennen und CodeQL-Hinweis
 
 **Betroffene Komponenten:**
 - `electron/core/services/AccountAuthService.js`
