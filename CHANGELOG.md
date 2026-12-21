@@ -4,6 +4,22 @@ Alle wichtigen Änderungen an diesem Projekt werden hier dokumentiert.
 
 ---
 
+## [v1.0.8-rc.2] – 2026-12-21
+
+> Release Candidate 2: Windows-Abnahme der Kontoverknüpfung (Phase 6) mit sicherer Token-Speicherung, Geräteverwaltung und Widerruf.
+
+### ✨ Neue Funktionen
+
+- **Kontoverknüpfung:** Verknüpfung der Desktop-App mit einem WebRadio-Webkonto über OAuth 2.0 Authorization Code mit PKCE S256, Systembrowser und Loopback-Callback an 127.0.0.1.
+- **Sicherer Token-Speicher:** Access- und Refresh-Tokens werden ausschließlich verschlüsselt über Electron `safeStorage` gespeichert; ohne sicheren Speicher wird fail-closed abgelehnt.
+- **Token-Rotation und Widerruf:** Kurzlebige Access-Tokens, rotierte Refresh-Tokens, Reuse-Erkennung, Geräte-Limit und serverseitiger Geräte-Widerruf mit Sperrung der lokalen Sitzung.
+- **Kontoeinstellungen:** Anzeige von Kontostatus, Gerät und Fehlerzuständen sowie Verbinden, Aktualisieren und Trennen.
+
+### 🚀 Verbesserungen
+
+- **CI-Stabilität:** Lokalisierungs- und SCSS-Tests sind unabhängig von der Host-Sprache und dem Ausführungspfad.
+- **Rate-Limit nach Code-Tausch:** Ein HTTP 429 direkt nach dem Token-Austausch lässt die frisch ausgestellten Tokens gespeichert und die Sitzung widerrufbar.
+
 ## [v1.0.8-rc.1] – 2026-11-12
 
 > Release Candidate 1.0.8-rc.1: Zentrale Localization Engine für Core, Plugins und Themes mit Deutsch und Englisch, Plugin-Update-System mit Integritätsprüfung und Rollback sowie Korrekturen am Plugin-Ladeverhalten. Windows wurde real geprüft; Linux und macOS sind noch nicht lokal verifiziert.

@@ -4,6 +4,33 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 
 ---
 
+## 2026-12-21 – RC2: Windows-Release-Abnahme und Account-Linking-E2E
+
+**Branch:** `release/1.0.8-rc.2` (ab `main` `71794aa7adfd398f5e82993b996519ecd4fed02b`, isolierte Arbeitskopie)
+**Website-Ausgangsstand:** `master` `058ed9ec46dd570be2b5dc5883f0db3c1865b394` (unverändert, kein Commit)
+
+### Änderungen
+- `package.json`, `package-lock.json`: Version `1.0.8-rc.1` → `1.0.8-rc.2`.
+- `CHANGELOG.md`: Eintrag `v1.0.8-rc.2` ergänzt.
+- `docs/releases/1.0.8-rc.2.md`: Release Notes RC2 ergänzt.
+- `electron-builder.yml`: `portable.artifactName` auf `${productName}-${version}-win-${arch}-portable.${ext}` gesetzt. Ursache: NSIS- und Portable-Target nutzten denselben `artifactName`; der Portable-Build überschrieb den Installer, und `rc.yml` verwies danach auf die Portable-Binary.
+- Dokumentation: RC2-Abnahmebericht unter `docs/releases/1.0.8-rc.2-acceptance.md`.
+- Keine Änderungen an Website, Datenbankmigrationen, Produktionsdaten, Sandbox-Konfiguration (`osSandbox.enabled` bleibt Standard `false`) oder Sicherheitslogik.
+
+### Prüfung
+- `npm run build`: Exit 0. `npm test`: Exit 0. `npm run lint`: 0 Fehler, 201 Warnungen. `node scripts/release/validate.js`: erfolgreich.
+- Website (isolierte Testumgebung): `desktop-auth`/`desktop-routes` 9/9 bestanden; `desktop-account-linking.integration.test.ts` 19/19 bestanden (Jest meldet offenen Handle, Exit 1).
+- Isolierter Account-Linking-E2E (echte Electron-`safeStorage`, echte `AccountAuthService`, lokale Website mit eigener Test-DB, Testaccount `e2e-desktop-link@webradio.test`): 23/23 bestanden.
+- Windows-Installation: Update RC1→RC2, Neuinstallation, Start, Trennen/Zwangsbeenden, Deinstallation, beschädigte Installation getestet; ursprüngliche RC1-Installation und Benutzerdaten danach aus Backup wiederhergestellt.
+- Build-Artefakte: Installer `WebRadio-1.0.8-rc.2-win-x64.exe` (118.098.548 Bytes, SHA-256 `01ec9b81c384a3c83642e794e5fe29d8525f2cbebbfc66a0fd8693bfd46584f4`, nicht signiert) und Portable `WebRadio-1.0.8-rc.2-win-x64-portable.exe` (117.891.248 Bytes, SHA-256 `aa817dc14e6b7b325ed31337f67ec15384b773c6e05920d4b48a35c4e2e61dee`, nicht signiert).
+
+### Grenzen
+- Kein positiver Test gegen die Produktionswebsite (kein dafür vorgesehener Testaccount vorhanden); Ablauf nur in isolierter Testumgebung.
+- Credential-Storage mit gepacktem Release und verknüpftem Konto nicht getestet (gepackte App ist an Produktionsdomain gebunden).
+- Pull Request/CI auf GitHub nicht erstellt/abgewartet (GitHub-Schreibzugriff in dieser Umgebung nicht verfügbar).
+- Datenschutzfassung v1 bleibt rechtlich nicht freigegeben.
+
+---
 ## 2026-12-21 15:30:00 UTC - Phase 6: CI-Blocker und Kontoverknüpfungs-Feinschliff
 
 **Ausführende Person:** Buffy (KI-Agent)
