@@ -372,6 +372,19 @@ if (isSettingsContext) {
   });
 }
 
+// ACCOUNT API – Verknüpfung mit dem WebRadio-Webkonto.
+// Ausschließlich im Settings-Fenster sichtbar; Tokens bleiben im Main-Prozess
+// und werden dem Renderer niemals übergeben.
+if (isSettingsContext) {
+  contextBridge.exposeInMainWorld("accountAPI", {
+    status: () => ipcRenderer.invoke("account:status"),
+    connect: () => ipcRenderer.invoke("account:connect"),
+    cancel: () => ipcRenderer.invoke("account:cancel"),
+    disconnect: () => ipcRenderer.invoke("account:disconnect"),
+    refresh: () => ipcRenderer.invoke("account:refresh")
+  });
+}
+
 // MEDIAHUB OAUTH API – private account data and search results are exposed
 // only to the settings window; the main process enforces the same boundary.
 if (isSettingsContext) {

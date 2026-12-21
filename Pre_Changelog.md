@@ -4,6 +4,43 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 
 ---
 
+## 2026-12-21 12:55:00 UTC - Desktop-Kontoverknüpfung (Phase 6)
+
+**Ausführende Person:** Buffy (KI-Agent)
+**Codenamen:** Keiner
+
+### Änderung 1: Kontoverknüpfung mit der WebRadio-Website
+
+**Betroffene Komponenten:**
+- `electron/core/services/AccountAuthService.js` (neu)
+- `electron/core/services/AccountTokenStore.js` (neu)
+- `electron/core/ipc/accountHandlers.js` (neu)
+- `electron/core/config/webradioEndpoints.js` (neu)
+- `renderer/components/settings/AccountSettings.jsx` (neu)
+- `electron/core/ipc/registerIpcHandlers.js`, `electron/preload.js`
+- `renderer/components/settings/SettingsApp.jsx`, `SettingsSidebar.jsx`
+- `electron/core/localization/locales/de-DE.json`, `en-US.json`
+- `docs/PRIVACY.md`, `package.json`
+
+**Beschreibung der Änderung:**
+Die Desktop-App unterstützt die Verknüpfung mit einem WebRadio-Webkonto über OAuth 2.0 Authorization Code mit PKCE S256, Systembrowser und strikt an 127.0.0.1 gebundenem Loopback-Callback. Access-Tokens sind kurzlebig, Refresh-Tokens werden rotiert und bei Wiederverwendung wird die Sitzung widerrufen. Tokens verlassen den Main-Prozess nie und werden über `safeStorage` im OS-Keychain gespeichert; ohne sicheren Speicher wird fail-closed abgelehnt. Die IPC-Kanäle `account:status|connect|cancel|disconnect|refresh` sind auf das Settings-Fenster beschränkt und liefern keine Tokens oder Rohfehler. Die Einstellungen zeigen Kontostatus, Gerät, Offline-/Fehlerzustände sowie Verbinden, Aktualisieren und Trennen; die Website-Basis-URL ist zentralisiert und validiert. Der HTTP-Request-Timeout umfasst jetzt auch das Lesen des Antwort-Bodys.
+
+**Grund und Ziel der Änderung:**
+Sichere, widerrufbare Kontoverknüpfung zwischen Desktop-App und Website-API gemäß Phase 6, einschließlich Schutz vor Token-Diebstahl, Redirects, CSRF/Replay und unsicherer Speicherung.
+
+### Änderung 2: Tests für Kontoverknüpfung
+
+**Betroffene Komponenten:**
+- `scripts/tests/account-auth.test.js` (neu)
+
+**Beschreibung der Änderung:**
+Automatisierte Node-Tests für TokenStore (safeStorage fail-closed, Klartextschutz), OAuth-/PKCE-/Loopback-Ablauf, Origin- und Redirect-Schutz, Refresh-Rotation, Single-Flight, Offline-/Timeout-Verhalten, serverseitige Widerrufssignale (`device_revoked`, `account_suspended`, `reuse_detected`), IPC-Beschränkung, Preload-Isolation, Lokalisierung und UI-Integration (29 Tests).
+
+**Grund und Ziel der Änderung:**
+Regressionsschutz für die neue Kontoverknüpfung. Die Tests verwenden ein gemocktes `safeStorage`; echte Windows-Keychain-/Electron-Tests bleiben eine getrennte Release-Prüfung.
+
+---
+
 ## 2026-12-06 01:58:00 UTC - Theme-Entwicklung und Window-Management-Fix
 
 **Ausführende Person:** Devin (KI-Agent)
