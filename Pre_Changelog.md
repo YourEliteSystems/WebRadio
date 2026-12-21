@@ -4,6 +4,31 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 
 ---
 
+## 2026-12-21 – Finalisierung zur Releasefähigkeit: C4-Visualizer-Fix, B1-CI-Fix, finale Artefakte
+
+**Desktop-Branch:** `release/1.0.8-rc.2` (ab `f682fb7d69c2727f29ca589d620f33aac31f02ce`)
+**Website-Branch:** `fix/integration-db-close` (`de238238449f1adf3c0c4ee01dbb5261ca30252e`, unverändert)
+
+### Änderungen
+- **C4 – CPU-Last im Leerlauf (Desktop):** Ursache der auffälligen CPU-Last war die Visualizer-Schleife in `renderer/components/PlayerBar.jsx`. `initPlayer()` legt den Analyser bereits beim Start an; die `useEffect` startete `requestAnimationFrame(draw)` deshalb dauerhaft (ca. 60 fps) sobald das Hauptfenster sichtbar war, auch ohne Wiedergabe. Profil zeigte `getByteFrequencyData`/`requestAnimationFrame`/`clearRect`/`fillRect`, GPU-Prozess und Renderer verbrauchten zusammen ca. 0,26 Kern. Fix: Die Schleife läuft nur noch bei aktiver Wiedergabe (`effectivePlaying`), sonst wird das Canvas einmal geleert und die Effect-Abhängigkeit ist `[effectivePlaying]`. Keine Änderungen an AudioEngine, AudioWorklet, PCM/DSP/EQ, IPC-Trust, K-6, Plugin Broker, FFmpeg-Architektur oder Sandbox.
+- **B1 – CI Ubuntu-Job (Desktop):** `build (ubuntu-latest, 26.x)` scheiterte an der vom Runner-Image vorkonfigurierten Fremdquelle `https://packages.microsoft.com/ubuntu/26.04/prod` (HTTP 403). Die benötigten Pakete kommen aus dem Ubuntu-Archiv. In `.github/workflows/ci.yml` wird diese Microsoft-APT-Quelle vor `apt-get update` entfernt (`sudo rm -f /etc/apt/sources.list.d/*microsoft*`). Keine Tests übersprungen, keine Prüfungen deaktiviert.
+- **C3 – Installer/Update-Tests mit finalen Artefakten:** RC1→RC2-Update und saubere RC2-Neuinstallation in `%LOCALAPPDATA%\Programs\webradio` mit isolierten Testprofilen (`--user-data-dir`) geprüft: Installation, Erststart, Theme-Persistenz über Neustart, Schließen in den Tray, Wiederherstellen, explizites Beenden, Deinstallation, Erhalt der Testprofildaten. Die bestehende RC1-Installation und das RC1-Benutzerprofil wurden vorher gesichert und danach vollständig wiederhergestellt.
+- **Dokumentation:** `docs/releases/1.0.8-rc.2-acceptance.md`: finale Artefaktgrößen/Hashes, C4-Messreihe vorher/nachher, C3-Ergebnisse, CI-Status ergänzt.
+
+### Prüfung
+- Desktop: `npm ci` Exit 0; `npm run build` Exit 0; `npm test` Exit 0 (alle Suites, `account-auth.test.js` 31/31); `npm run lint` 0 Fehler/201 Warnungen; `npm run i18n:validate` Exit 0; `node scripts/release/validate.js` erfolgreich.
+- C4 (Portable, frisches Profil, Hauptfenster sichtbar/fokussiert, Leerlauf, 60 s): vorher +15,44 CPU-s (0,257 Kern; Renderer +5,27 s, GPU +10,16 s, Main +0,03 s); nachher +2,73 CPU-s (0,046 Kern; Renderer +2,03 s, GPU +0,27 s, Main +0,44 s). Renderer-Profil nachher: 99,94 % idle, keine Visualizer-Aufrufe. RAM stabil (ca. 537–551 MB WS).
+- C3: Update-Installer Exit 0; installierte Version `1.0.8-rc.2`, 190 Dateien, `app.asar`-SHA-256 `516e2749affb3684981dd84fa80c58f011253dc87d123ec6b0a8046119509788`, `ffmpeg.exe` vorhanden, Registry `1.0.8-rc.2`, Startmenü-Verknüpfung vorhanden, `NotSigned`. Start bereit in 1,39 s (Neustart 0,98 s); Theme `obsidian` über Neustart erhalten; Schließen → unsichtbar, 5 Prozesse bleiben; Wiederherstellen funktioniert; `app.quit()` → 0 Prozesse. Deinstallation: Ordner/Registry/Verknüpfung entfernt, Testprofil unverändert, RC1-Profil unverändert. Neuinstallation: gleiche Werte, Start 1,27 s, Neustart 0,97 s, Theme `aurora` erhalten, Deinstallation sauber. RC1 danach wiederhergestellt (114 Dateien, `1.0.8-rc.1`, Registry `1.0.8-rc.1`, Profil-Hash `44546c2f…bcf2`, 47 Einträge).
+- Artefakte: Installer 139.821.528 Bytes SHA-256 `3e849c2147a29a7c4367a8c0815ebc70a6f13827abc1e719cbeca817455f533d`; Portable 139.614.226 Bytes SHA-256 `1943f570ea070c6338a9db4f76eabff2422d489b3918971cad0ebce6922c4a82`; Blockmap 147.405 Bytes; `rc.yml` 364 Bytes, SHA-512/Größe passen zum Installer; `SHA256SUMS.txt` aktualisiert. Beide `NotSigned`.
+- Website (unverändert): Unit 113 Suites/1325 Tests bestanden; Integration 17 Suites bestanden/1 übersprungen (263 Tests bestanden/6 übersprungen, Exit 0, keine Open-Handle-Warnung); Type-Check Exit 0; Lint 0 Fehler/14 Warnungen; i18n-Audit Exit 0.
+- Produktion: keine Änderungen; Negativprobes unverändert dokumentiert. A1/A2-Positivtest weiterhin ohne dediziertes Testkonto blockiert; B3 weiterhin ohne Signaturzertifikat blockiert.
+
+### Grenzen
+- A1/A2-Positivpfad gegen Produktion, B3-Signierung und rechtliche Freigabe (A3) bleiben offen; siehe Abschnitt „Grenzen“ des vorherigen Eintrags.
+- Keine Produktionsmigration, kein Deployment, kein Merge, kein Tag, kein Stable-Release.
+
+---
+
 ## 2026-12-21 – Abschlussauftrag Gruppe A–C: Tray-Close-Fix, C1-Test-Teardown, Datenschutzabgleich
 
 **Desktop-Branch:** `release/1.0.8-rc.2` (ab `d180fafc1bf634c6d1abe842b79e7a243ecfa2bc`)
