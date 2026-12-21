@@ -158,11 +158,17 @@ function compile(scssPath, options = {}) {
   }
 
   const resolvedScssPath = path.resolve(scssPath);
+  // Resolve filesystem aliases (for example Windows 8.3 short paths such as
+  // RUNNER~1) once, so boundary checks compare canonical paths. Sass reports
+  // real paths in loadedUrls even when the entry was passed through an alias.
+  const canonicalScssPath = FilesPolicy.resolveTrustedUserDataRoot(resolvedScssPath);
   const opts = {
     outputStyle: options.outputStyle || "compressed",
     sourceMap: options.sourceMap || false,
     includePaths: Array.isArray(options.includePaths) ? options.includePaths : [],
-    allowedRoot: options.allowedRoot || null,
+    allowedRoot: options.allowedRoot
+      ? FilesPolicy.resolveTrustedUserDataRoot(path.resolve(options.allowedRoot))
+      : null,
     tokens: options.tokens || null
   };
 
@@ -180,8 +186,8 @@ function compile(scssPath, options = {}) {
 
     if (opts.allowedRoot) {
       if (
-        !FilesPolicy.isWithinUserPackageDataDir(resolvedScssPath, opts.allowedRoot) ||
-        !FilesPolicy.isRealPathWithin(opts.allowedRoot, resolvedScssPath)
+        !FilesPolicy.isWithinUserPackageDataDir(canonicalScssPath, opts.allowedRoot) ||
+        !FilesPolicy.isRealPathWithin(opts.allowedRoot, canonicalScssPath)
       ) {
         return {
           success: false,
@@ -195,7 +201,7 @@ function compile(scssPath, options = {}) {
 
     const importers = [createTokensImporter(opts.tokens)];
     if (opts.allowedRoot) {
-      const allowedRootResolved = path.resolve(opts.allowedRoot);
+      const allowedRootResolved = opts.allowedRoot;
       importers.push({
         findFileUrl(url) {
           if (url.startsWith("webradio:") || url === "webradio/tokens") {
@@ -205,11 +211,17 @@ function compile(scssPath, options = {}) {
           if (path.isAbsolute(url) || url.startsWith("file:")) {
             return null;
           }
-          for (const base of [path.dirname(resolvedScssPath), ...opts.includePaths]) {
+          for (const base of [path.dirname(canonicalScssPath), ...opts.includePaths]) {
             const candidate = FilesPolicy.resolveSafePath(base, url);
-            if (candidate && FilesPolicy.isWithinUserPackageDataDir(candidate, allowedRootResolved)) {
-              if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-                return pathToFileURL(candidate);
+            const canonicalCandidate = candidate
+              ? FilesPolicy.resolveTrustedUserDataRoot(candidate)
+              : null;
+            if (
+              canonicalCandidate &&
+              FilesPolicy.isWithinUserPackageDataDir(canonicalCandidate, allowedRootResolved)
+            ) {
+              if (fs.existsSync(canonicalCandidate) && fs.statSync(canonicalCandidate).isFile()) {
+                return pathToFileURL(canonicalCandidate);
               }
             }
           }
@@ -218,7 +230,7 @@ function compile(scssPath, options = {}) {
       });
     }
 
-    const result = sassImpl.compile(resolvedScssPath, {
+    const result = sassImpl.compile(canonicalScssPath, {
       style: opts.outputStyle,
       loadPaths: opts.includePaths,
       sourceMap: opts.sourceMap,
@@ -230,9 +242,10 @@ function compile(scssPath, options = {}) {
       for (const loadedUrl of result.loadedUrls) {
         if (loadedUrl && loadedUrl.protocol === "file:") {
           const loadedPath = fileURLToPath(loadedUrl);
+          const canonicalLoadedPath = FilesPolicy.resolveTrustedUserDataRoot(loadedPath);
           if (
-            !FilesPolicy.isWithinUserPackageDataDir(loadedPath, opts.allowedRoot) ||
-            !FilesPolicy.isRealPathWithin(opts.allowedRoot, loadedPath)
+            !FilesPolicy.isWithinUserPackageDataDir(canonicalLoadedPath, opts.allowedRoot) ||
+            !FilesPolicy.isRealPathWithin(opts.allowedRoot, canonicalLoadedPath)
           ) {
             const msg = `SCSS import escapes theme directory: ${loadedPath}`;
             logger.error(msg);
@@ -248,7 +261,7 @@ function compile(scssPath, options = {}) {
       }
     }
 
-    const depStats = collectDependencyStats(result.loadedUrls, resolvedScssPath);
+    const depStats = collectDependencyStats(result.loadedUrls, canonicalScssPath);
 
     return {
       success: true,
@@ -307,7 +320,7 @@ function compileTheme(themePath, manifest, cacheOrOptions = null) {
     };
   }
 
-  const resolvedThemePath = path.resolve(themePath);
+  const resolvedThemePath = FilesPolicy.resolveTrustedUserDataRoot(path.resolve(themePath));
   const isMapArg = cacheOrOptions instanceof Map;
   const opts = isMapArg
     ? { cache: cacheOrOptions, cacheDir: null, mode: "production" }

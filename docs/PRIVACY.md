@@ -43,6 +43,48 @@ WebRadio ist eine lokale Desktop-Anwendung. Viele Funktionen arbeiten ohne einen
 - FFmpeg verarbeitet Audiostreams lokal auf dem Rechner; der Audiostream wird dabei von der ausgewählten Radiostation empfangen, nicht an Server der FFmpeg-Entwickler übertragen.
 - Eine erste Übersicht der direkten Abhängigkeiten steht in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Die vollständige Prüfung transitiver Abhängigkeiten und der Release-Binärdateien ist noch offen.
 
+## WebRadio-Konto und Kontoverknüpfung (opt-in)
+
+> Technischer Entwurf zur Vorbereitung der Kontoverknüpfung; rechtlich zu prüfen
+> und nicht anwaltlich freigegeben.
+
+WebRadio kann optional mit einem WebRadio-Websitekonto verknüpft werden. Die
+Verknüpfung ist freiwillig; die lokale Nutzung der App bleibt ohne Konto
+möglich, soweit keine kontogebundene Funktion verwendet wird.
+
+- **Ablauf:** Die App öffnet den Systembrowser auf der WebRadio-Website. Nach
+  Anmeldung und erneuter Eingabe des Website-Passworts kann die Verknüpfung dort
+  freigegeben werden. Die App erhält niemals das Passwort. Der Zugriff ist auf
+  den Berechtigungsumfang `account:read` beschränkt (Anzeigename, Rolle,
+  Geräteinformationen und Sitzungszeitpunkte); E-Mail-Adresse und
+  Administrationsrechte werden nicht übertragen.
+- **An die Website übertragene Daten:** Gerätename, Betriebssystem/Plattform,
+  App-Version, Geräte- und Sitzungskennung, Zeitstempel, Berechtigungsumfang,
+  ein kurzlebiger Autorisierungscode sowie Access- und Refresh-Tokens. Die
+  Website speichert Autorisierungscodes, States und Tokens ausschließlich als
+  SHA-256-Hash; Klartext-Tokens werden nur an die App ausgegeben.
+- **Lokale Speicherung:** Access- und Refresh-Tokens werden ausschließlich
+  verschlüsselt über den Schlüsseldienst des Betriebssystems (Electron
+  `safeStorage`) in der Datei `account/desktop-vault.json` im
+  Anwendungsdatenverzeichnis abgelegt. Ist kein sicherer Schlüsseldienst
+  verfügbar (oder nutzt Linux nur `basic_text`), wird keine Datei geschrieben;
+  die Tokens bleiben dann nur im Speicher der laufenden Sitzung. Tokens werden
+  niemals an den Renderer, an Plugins oder an Dritte weitergegeben und nicht
+  protokolliert.
+- **Aufbewahrung:** Access-Tokens gelten 15 Minuten; Refresh-Tokens 30 Tage bei
+  Inaktivität und höchstens 90 Tage absolut. Die Website entfernt abgelaufene
+  und widerrufene Daten nach den vorgesehenen Fristen; mit der Löschung des
+  Websitekontos werden die zugehörigen Verknüpfungsdaten gelöscht.
+- **Widerruf und Trennen:** Die Verknüpfung kann jederzeit in der App getrennt
+  oder auf der Website unter `/account/security` widerrufen werden. Der
+  Widerruf beendet die zugehörige Sitzung; die lokalen Tokens werden gelöscht.
+  Auch Passwortänderung, Passwort-Reset und Kontosperrung widerrufen die
+  Desktop-Sitzung. Bei Verlust des Geräts kann die Verknüpfung auf der Website
+  widerrufen werden.
+- **Rechtsgrundlage (technische Einordnung, rechtlich zu prüfen):**
+  Art. 6 Abs. 1 lit. b DSGVO für die Bereitstellung der Verknüpfung und
+  Art. 6 Abs. 1 lit. f DSGVO für Sicherheits- und Missbrauchsschutzmaßnahmen.
+
 ## Zusammenfassung der externen Datenflüsse
 
 1. **Radio-Browser API:** Abruf von Senderlisten und Sendersuche über öffentliche Mirrors (z. B. `api.radio-browser.info`).
@@ -50,6 +92,7 @@ WebRadio ist eine lokale Desktop-Anwendung. Viele Funktionen arbeiten ohne einen
 3. **GitHub Releases API:** Optionale Prüfung auf Anwendungs-Updates sowie Abruf von Versionsinformationen.
 4. **Discord Rich Presence (opt-in):** Lokale IPC-Kommunikation mit dem installierten Discord-Desktop-Client zur Anzeige des aktuellen Senders/Titels.
 5. **Google OAuth (opt-in):** Nur im MediaHub-Plugin bei ausdrücklicher Anmeldung durch den Nutzer zur Wiedergabe eigener YouTube-Favoriten.
+6. **WebRadio-Websitekonto (opt-in):** Bei ausdrücklicher Kontoverknüpfung werden Geräte-, Sitzungs- und Profildaten mit der WebRadio-Website ausgetauscht; Tokens werden lokal nur über `safeStorage` gespeichert (siehe Abschnitt „WebRadio-Konto und Kontoverknüpfung“).
 
 ## Kontakt
 

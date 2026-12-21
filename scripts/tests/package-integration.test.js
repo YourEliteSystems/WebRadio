@@ -107,7 +107,11 @@ let testsFailed = 0;
 
 function test(name, fn) {
   testCounter++;
-  tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `webradio-package-integration-test-${testCounter}-`));
+  // Kanonischer Pfad, damit Vergleiche mit der App auch bei Windows-Kurzpfaden
+  // (z. B. RUNNER~1) übereinstimmen.
+  tmpRoot = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), `webradio-package-integration-test-${testCounter}-`))
+  );
   resetCaches();
 
   try {

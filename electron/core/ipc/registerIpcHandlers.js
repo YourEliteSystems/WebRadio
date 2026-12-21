@@ -18,6 +18,7 @@ const registerPluginHostHandlers   = require("./pluginHostHandlers");
 const registerPackageHandlers      = require("./packageHandlers");
 const registerLocalizationHandlers = require("./localizationHandlers");
 const registerPluginUpdateHandlers = require("./pluginUpdateHandlers");
+const registerAccountHandlers      = require("./accountHandlers");
 
 function registerAllIpc(window) {
   registerPluginHandlers(window);
@@ -38,6 +39,7 @@ function registerAllIpc(window) {
   registerPackageHandlers();
   registerLocalizationHandlers();
   registerPluginUpdateHandlers();
+  registerAccountHandlers();
 }
 
 module.exports = { registerAllIpc };

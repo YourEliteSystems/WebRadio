@@ -203,6 +203,29 @@ test("SCSS-Kompilierung mit gültigem SCSS, Partials und Tokens", () => {
   assert.strictEqual(result.error, null);
 });
 
+test("SCSS-Kompilierung akzeptiert kanonisch gleiche Pfade über Verzeichnis-Alias", () => {
+  const compiler = loadScssCompiler();
+  const realTheme = makeThemeFolder("alias-theme", "Alias Theme", "1.0.0", {
+    scss: "styles/main.scss",
+    scssBody: "$c: #123456; body { color: $c; }"
+  });
+  const aliasDir = path.join(tmpRoot, "alias-link");
+  fs.symlinkSync(realTheme, aliasDir, process.platform === "win32" ? "junction" : "dir");
+
+  const scssViaRealPath = path.join(realTheme, "styles", "main.scss");
+  const result = compiler.compile(scssViaRealPath, { allowedRoot: aliasDir });
+
+  try {
+    fs.rmdirSync(aliasDir);
+  } catch {
+    try { fs.unlinkSync(aliasDir); } catch { /* best effort */ }
+  }
+
+  assert.strictEqual(result.success, true, result.error || "");
+  assert.ok(result.css);
+  assert.ok(result.css.includes("#123456"));
+});
+
 test("SCSS-Kompilierung mit Syntaxfehler", () => {
   const compiler = loadScssCompiler();
   const scssPath = path.join(tmpRoot, "invalid.scss");

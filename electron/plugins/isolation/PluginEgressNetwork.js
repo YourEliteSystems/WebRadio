@@ -298,14 +298,9 @@ async function resolveCnameTargets(host, dnsModule, seen, depth = 0) {
     throw new EgressNetworkError("DNS_FAILED", `CNAME chain too deep for ${host}`);
   }
   if (typeof dnsModule?.resolveCname !== "function") return [];
-  let records;
-  try {
-    records = await queryDns(dnsModule, "resolveCname", host);
-  } catch (error) {
-    // Ein echter DNS-Fehler (z. B. SERVFAIL/Timeout) ist Fail-Closed. Nur
-    // "kein CNAME vorhanden" wird von queryDns als leere Liste behandelt.
-    throw error;
-  }
+  // Ein echter DNS-Fehler (z. B. SERVFAIL/Timeout) ist Fail-Closed. Nur
+  // "kein CNAME vorhanden" wird von queryDns als leere Liste behandelt.
+  const records = await queryDns(dnsModule, "resolveCname", host);
   const targets = [];
   for (const raw of records) {
     const target = normalizeHost(raw);

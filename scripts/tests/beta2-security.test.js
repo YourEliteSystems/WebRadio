@@ -185,15 +185,18 @@ async function run() {
     } catch {
       // Windows without junction permission: the test is still meaningful for
       // the non-symlink branch.
-      assert.strictEqual(FilesPolicy.resolveTrustedUserDataRoot(target), fs.realpathSync(target));
+      assert.strictEqual(
+        FilesPolicy.resolveTrustedUserDataRoot(target),
+        fs.realpathSync.native(target)
+      );
       return;
     }
 
     const resolved = FilesPolicy.resolveTrustedUserDataRoot(link);
-    assert.strictEqual(resolved, fs.realpathSync(target));
+    assert.strictEqual(resolved, fs.realpathSync.native(target));
     fakeApp.getPath = (name) => (name === "userData" ? link : path.join(tmpRoot, name || "app"));
     try {
-      assert.strictEqual(FilesPolicy.getUserPackageBaseDir(), fs.realpathSync(target));
+      assert.strictEqual(FilesPolicy.getUserPackageBaseDir(), fs.realpathSync.native(target));
     } finally {
       fakeApp.getPath = (name) => (name === "userData" ? tmpRoot : path.join(tmpRoot, name || "app"));
     }

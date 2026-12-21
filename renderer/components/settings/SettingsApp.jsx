@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import SettingsLayout from './SettingsLayout';
 import IntegrationsSettings from './IntegrationsSettings';
+import AccountSettings from './AccountSettings';
 import PluginsSettings from './PluginsSettings';
 import ThemesSettings from './ThemesSettings';
 import UpdatesSettings from './UpdatesSettings';
@@ -135,6 +136,8 @@ const SettingsApp = () => {
     switch (currentPage) {
       case 'integrations':
         return <IntegrationsSettings />;
+      case 'account':
+        return <AccountSettings />;
       case 'plugins':
         return <PluginsSettings />;
       case 'themes':

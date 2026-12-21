@@ -23,6 +23,8 @@ const CORE_POLICY = Object.freeze({
 
 function sanitizeArtist(value) {
   if (typeof value !== "string") return null;
+  // Kontrollzeichen werden absichtlich entfernt (ESLint-Regel hier beabsichtigt).
+  // eslint-disable-next-line no-control-regex
   const artist = value.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
   if (artist.length === 0 || artist.length > MAX_ARTIST_LENGTH) return null;
   return artist;
