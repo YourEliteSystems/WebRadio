@@ -4,6 +4,34 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 
 ---
 
+## 2026-12-21 – Abschlussauftrag Gruppe A–C: Tray-Close-Fix, C1-Test-Teardown, Datenschutzabgleich
+
+**Desktop-Branch:** `release/1.0.8-rc.2` (ab `d180fafc1bf634c6d1abe842b79e7a243ecfa2bc`)
+**Website-Branch:** `fix/integration-db-close` (ab `master` `058ed9ec46dd570be2b5dc5883f0db3c1865b394`, Commit `de238238449f1adf3c0c4ee01dbb5261ca30252e`, PR #11)
+
+### Änderungen
+- **C3 – Tray/Close (Desktop):** `electron/core/app/MainWindow.js`: Das Hauptfenster blendet sich beim Schließen in den Tray aus (`app.isQuiting` prüfen, `event.preventDefault()`, `window.hide()`), statt die App zu beenden. `electron/main.js`: `before-quit` setzt `app.isQuiting = true` synchron, bevor Electron Fenster schließt. Das Tray-Menü „Beenden“ setzte `app.isQuiting` bereits; die App beendet sich dadurch weiterhin vollständig. Einstellungsfenster schließen normal. Keine Änderungen an IPC-Trust, K-6, Plugin Broker, AudioEngine/AudioWorklet/PCM/DSP/EQ, FFmpeg-Architektur oder Sandbox-Standardwerten.
+- **C1 – Jest Open Handle (Website):** In sechs Integrationstests fehlte `await db.close()` im Teardown (`desktop-account-linking`, `news-media-s3`, `news-quota`, `news-scheduling`, `phase6`, `translation/public-delivery`; `phase6` hatte keinen `afterAll`). Teardown ergänzt; keine Produkt-/Sicherheitslogik geändert. Kein `forceExit`, keine Testentfernung.
+- **A3 – Datenschutz (Desktop, Entwurf):** `docs/PRIVACY.md`: Abschnitt „WebRadio-Konto und Kontoverknüpfung“ um tatsächlich lokal gespeicherte Profil-/Geräteinformationen, fehlende Hardware-Kennung, Löschung beim Trennen und Verantwortlichkeit/Kontakt/Betroffenenrechte ergänzt; weiterhin ausdrücklich rechtlich nicht freigegeben. Neue technische Prüf-/Änderungsvorlage `docs/LEGAL_DESKTOP_ACCOUNT_LINKING_REVIEW.md` mit Status `TECHNISCH GEPRÜFT – RECHTLICHE FREIGABE AUSSTEHEND`.
+- **Artefakte (Desktop, Neubau):** Nach dem C3-Fix und mit vollständigem `npm ci` neu gebaut (`UPDATE_CHANNEL=rc npm run dist -- --publish=never`). Der frühere Portable-/Installer-Build enthielt kein `resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe`; der Neubau enthält die gebündelte FFmpeg-Binary (deshalb größere Artefakte). Installer und Portable enthalten dieselbe `app.asar`; `rc.yml` und `SHA256SUMS.txt` passen zu den neuen Artefakten. Keine Signatur (weiterhin `NotSigned`).
+- **Dokumentation:** `docs/releases/1.0.8-rc.2-acceptance.md`: Artefakt-Hashes/Größen aktualisiert und Nachtrag zum Abschlussauftrag ergänzt.
+
+### Prüfung
+- Desktop: `npm run build` Exit 0; `npm test` Exit 0; `npm run lint` 0 Fehler/201 Warnungen; `node scripts/release/validate.js` erfolgreich; `scripts/tests/window-manager.test.js` 6/6.
+- Gepackte RC2 (Portable entpackt, eigenes Testprofil): Start bis Hauptfenster bereit ca. 1,2 s; 5 Prozesse im Leerlauf, 6 mit Einstellungen; RAM nach 60 s stabil (WS 678,4 → 657,9 MB, privat 374,4 → 324,3 MB nach Öffnen von Einstellungen/Konto); kumulierte CPU im 60-s-Leerlauf mit offenen Fenstern +22,1 s (ca. 0,37 Kern, auffällig, nicht optimiert). Schließen des Hauptfensters lässt Prozesse weiterlaufen und blendet nur aus; Wiederherstellen über Show/Fokus funktioniert; explizites Beenden über `app.quit()` beendet alle Prozesse ohne Reste; Neustart ca. 1,1 s mit gültiger `settings.json` (Hashänderung nur durch `updates.lastCheck`). Beschädigte Vault (Klartext-Sentinel) liefert `VAULT_CORRUPT`, keine Tokenanzeige, keine Sentinel-Einträge in Logs, Datei unverändert; SafeStorage-unavailable/basic_text weiterhin durch `account-auth.test.js` 31/31 abgedeckt. Testprofil archiviert, ursprüngliches RC1-Profil wiederhergestellt (`settings.json`-Hash `44546c2f…bcf2`), RC1-Installation unverändert.
+- Tray-Menüpfade per Mock-Harness geprüft: Show/Fokus, Play/Pause, Stop, Einstellungen, Update-Prüfung, Beenden (`isQuiting=true`, `app.quit()`), Doppelklick, Tray-Destroy.
+- Website: Einzeltest `desktop-account-linking` 19/19; volle Integration 17 Suites bestanden/1 übersprungen (S3), 263 Tests bestanden/6 übersprungen, keine „Jest did not exit“-Warnung, Exit 0; Unit 113 Suites/1325 Tests; Lint 0 Fehler; Type-Check Exit 0; PR #11 CI grün.
+- Produktion: reine Negativprobes gegen `/api/v1/desktop/token`, `/api/v1/desktop/me`, `/api/v1/desktop/revoke`, `/api/account/desktop/authorize`, `/api/account/desktop/devices`; keine Produktionsdaten geändert. Positiver Account-Linking-Test gegen Produktion ohne dediziertes Testkonto nicht möglich (BLOCKIERT).
+- B1 Geräteverwaltung: isolierte lokale Test-DB, Testaccount `rc2-b1-device@webradio.test`, 10 Geräte, 11. Gerät HTTP 409 `device_limit_reached`, UI-Widerruf einzelne/alle Geräte, bereits widerrufen, abgelaufene Sitzung, Desktop-/Mobile-Ansicht; Testdaten danach vollständig entfernt.
+- B3 Signierung: kein gültiges Zertifikat/kein privater Schlüssel verfügbar; `BLOCKIERT – KEIN GÜLTIGES SIGNING-ZERTIFIKAT`.
+
+### Grenzen
+- Positiver Account-Linking- und Token-Persistenztest mit verknüpftem Konto im gepackten Build bleibt mangels dediziertem Produktionstestkonto blockiert.
+- Rechtliche Freigabe der Datenschutzerklärung steht aus; veröffentlichte Produktionsfassung enthält weiterhin Platzhalter und keine Desktop-Verknüpfungsabschnitte.
+- Keine Windows-Signierung; keine Produktionsmigration, kein Deployment, kein Merge, kein Stable-Tag.
+
+---
+
 ## 2026-12-21 – RC2: Windows-Release-Abnahme und Account-Linking-E2E
 
 **Branch:** `release/1.0.8-rc.2` (ab `main` `71794aa7adfd398f5e82993b996519ecd4fed02b`, isolierte Arbeitskopie)
