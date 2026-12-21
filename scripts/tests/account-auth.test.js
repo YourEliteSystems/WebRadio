@@ -1095,6 +1095,41 @@ test("_fetchMe-Fehler nach Token-Austausch löschen Tokens und erlauben sauberen
   );
 });
 
+test("Erreichtes Geräte-Limit beim Token-Austausch meldet DEVICE_LIMIT_REACHED ohne Tokens", async () => {
+  const filePath = tempFile("vault-device-limit.json");
+  let tokenRequests = 0;
+  let meRequests = 0;
+  const fetchImpl = async (url) => {
+    if (url.endsWith("/api/v1/desktop/token")) {
+      tokenRequests += 1;
+      return jsonResponse(400, { error: "invalid_grant", reason: "device_limit_reached" });
+    }
+    if (url.endsWith("/api/v1/desktop/me")) {
+      meRequests += 1;
+      return jsonResponse(200, profileBody());
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const service = new AccountAuthService({
+    safeStorage: createFakeSafeStorage(),
+    filePath,
+    baseUrl: "http://127.0.0.1:3000",
+    isPackaged: false,
+    shell: createLoopbackShell(),
+    fetchImpl,
+    version: "1.0.8",
+    locale: "de",
+  });
+
+  await assert.rejects(service.connect(), (error) => error.code === "DEVICE_LIMIT_REACHED");
+  assert.strictEqual(service.getStatus().connected, false);
+  assert.strictEqual(service.getStatus().errorCode, "DEVICE_LIMIT_REACHED");
+  assert.strictEqual(service.getStatus().storageError, null);
+  assert.strictEqual(fs.existsSync(filePath), false);
+  assert.strictEqual(tokenRequests, 1);
+  assert.strictEqual(meRequests, 0);
+});
+
 test("Netzwerkfehler bei /me nach Token-Austausch bleibt offline-tolerant", async () => {
   const filePath = tempFile("vault-fetchme-offline.json");
   const fetchImpl = async (url) => {
@@ -1413,6 +1448,9 @@ test("Einstellungen integrieren Kontoseite in Navigation, Seite und beide Sprach
   );
   assert.ok(accountUi.includes("window.accountAPI"));
   assert.ok(!/refreshToken|accessToken|getToken/.test(accountUi));
+  assert.ok(accountUi.includes("DEVICE_LIMIT_REACHED: 'deviceLimitReached'"));
+  assert.ok(accountUi.includes("result.status.remoteRevoked === false"));
+  assert.ok(accountUi.includes("settings.account.remoteRevokeFailed"));
 
   const de = require("../../electron/core/localization/locales/de-DE.json");
   const en = require("../../electron/core/localization/locales/en-US.json");
@@ -1428,6 +1466,10 @@ test("Einstellungen integrieren Kontoseite in Navigation, Seite und beide Sprach
     Object.keys(de.settings.account.errors).sort(),
     Object.keys(en.settings.account.errors).sort()
   );
+  assert.ok(de.settings.account.errors.deviceLimitReached);
+  assert.ok(en.settings.account.errors.deviceLimitReached);
+  assert.ok(de.settings.account.remoteRevokeFailed);
+  assert.ok(en.settings.account.remoteRevokeFailed);
 
   const { validateCatalog, compareCatalogs } = require("../../electron/core/localization/CatalogValidator");
   assert.strictEqual(validateCatalog(de, "de-DE").valid, true);

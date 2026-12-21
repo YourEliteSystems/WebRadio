@@ -4,6 +4,52 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 
 ---
 
+## 2026-12-21 15:30:00 UTC - Phase 6: CI-Blocker und Kontoverknüpfungs-Feinschliff
+
+**Ausführende Person:** Buffy (KI-Agent)
+**Codenamen:** Keiner
+
+### Änderung 1: Lokalisierungstests sind unabhängig von der Host-Sprache
+
+**Betroffene Komponenten:**
+- `scripts/tests/localization-api.test.js`
+
+**Beschreibung der Änderung:**
+Die Service-Tests setzen die Sprache jetzt explizit (Deutsch oder Englisch) und stubben `SettingsManager.get/update` im Speicher, statt die Systemsprache oder persistierte Einstellungen der Laufumgebung zu verwenden. Ein zusätzlicher Test prüft englische App-, Plugin- und Theme-Texte und den expliziten Wechsel auf Deutsch. Die Produktfunktionalität der Localization Engine bleibt unverändert.
+
+**Grund und Ziel der Änderung:**
+Die CI-Runner laufen unter `en-US`; drei Tests erwarteten ohne explizite Sprache deutsche Texte und schlugen fehl.
+
+### Änderung 2: Kanonischer Pfadvergleich im SCSS-Compiler
+
+**Betroffene Komponenten:**
+- `electron/core/themes/ScssCompiler.js`
+- `scripts/tests/scss-theme.test.js`
+
+**Beschreibung der Änderung:**
+Eintrags-, Import- und `loadedUrls`-Prüfungen des SCSS-Compilers vergleichen jetzt kanonische Pfade über `FilesPolicy.resolveTrustedUserDataRoot` (löst unter anderem Windows-8.3-Kurzpfade wie `RUNNER~1` und Verzeichnis-Aliase auf). Die Sicherheitsprüfung gegen Theme-Ausbrüche bleibt erhalten. Ein Regressionstest prüft die Kompilierung über einen Verzeichnis-Alias (Windows-Junction bzw. Symlink).
+
+**Grund und Ziel der Änderung:**
+Auf Windows-CI-Runnern meldete der Compiler bei gültigen Themes fälschlich „SCSS import escapes theme directory“; fünf Tests schlugen fehl.
+
+### Änderung 3: Kontoverknüpfung – Geräte-Limit, Offline-Trennen und CodeQL-Hinweis
+
+**Betroffene Komponenten:**
+- `electron/core/services/AccountAuthService.js`
+- `renderer/components/settings/AccountSettings.jsx`
+- `electron/core/localization/locales/de-DE.json`, `en-US.json`
+- `scripts/tests/account-auth.test.js`
+
+**Beschreibung der Änderung:**
+- `device_limit_reached` wird nicht mehr auf `SESSION_REVOKED` abgebildet, sondern als eigenes `DEVICE_LIMIT_REACHED` gemeldet und in der Einstellungsoberfläche verständlich angezeigt. Beim Token-Austausch bleiben dabei keine Tokens gespeichert.
+- Nach einem lokalen Trennen ohne serverseitige Widerrufsbestätigung (`remoteRevoked: false`) zeigt die Einstellungsoberfläche einen Hinweis, die verknüpften Geräte im Webkonto zu prüfen.
+- `_getAccessToken` wartet den geteilten Refresh-Promise mit `await` ab; das behebt den CodeQL-Hinweis „Missing await“ ohne Verhaltensänderung.
+
+**Grund und Ziel der Änderung:**
+Missverständliche Fehlermeldungen und ein fehlender Offline-Hinweis beim Trennen werden beseitigt; offene Review-Hinweise werden geschlossen.
+
+---
+
 ## 2026-12-21 12:55:00 UTC - Desktop-Kontoverknüpfung (Phase 6)
 
 **Ausführende Person:** Buffy (KI-Agent)

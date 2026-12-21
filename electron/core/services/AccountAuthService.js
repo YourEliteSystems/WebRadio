@@ -114,6 +114,9 @@ function mapServerErrorCode(body, status) {
   if (error === "device_revoked" || reason === "device_revoked") {
     return "DEVICE_REVOKED";
   }
+  if (error === "device_limit_reached" || reason === "device_limit_reached") {
+    return "DEVICE_LIMIT_REACHED";
+  }
   if (reason === "reuse_detected") {
     return "SESSION_REUSED";
   }
@@ -955,7 +958,7 @@ class AccountAuthService {
 
   async _getAccessToken({ force = false } = {}) {
     if (this._refreshPromise) {
-      return this._refreshPromise;
+      return await this._refreshPromise;
     }
     const promise = this._doGetAccessToken(force);
     this._refreshPromise = promise;

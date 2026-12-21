@@ -115,6 +115,7 @@
       "lastSeenLabel": "Last activity",
       "sessionOnly": "Secure storage (safeStorage) is not available. The sign-in applies to this session only and is not saved to disk.",
       "storageProblem": "The saved sign-in state could not be read or saved.",
+      "remoteRevokeFailed": "The account was disconnected on this device. The server could not revoke the session. Please check the linked devices in your WebRadio web account.",
       "errors": {
         "generic": "The action could not be completed. Please try again.",
         "permissionDenied": "This action is only allowed in the settings window.",
@@ -130,6 +131,7 @@
         "suspended": "This account is suspended.",
         "mfaRequired": "This account requires additional verification. Please sign in again.",
         "deviceRevoked": "This device was disconnected. Please link it again.",
+        "deviceLimitReached": "The maximum number of active desktop devices has been reached. Please disconnect a device in your WebRadio web account first.",
         "refreshExpired": "The sign-in has expired. Please link the account again.",
         "sessionReused": "The session was revoked for security reasons. Please link the account again.",
         "sessionRevoked": "The session is no longer valid. Please link the account again.",

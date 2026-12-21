@@ -18,6 +18,7 @@ const ERROR_KEYS = {
   ACCOUNT_SUSPENDED: 'suspended',
   MFA_REQUIRED: 'mfaRequired',
   DEVICE_REVOKED: 'deviceRevoked',
+  DEVICE_LIMIT_REACHED: 'deviceLimitReached',
   REFRESH_EXPIRED: 'refreshExpired',
   SESSION_REUSED: 'sessionReused',
   SESSION_REVOKED: 'sessionRevoked',
@@ -43,6 +44,7 @@ const AccountSettings = () => {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(null);
   const [errorCode, setErrorCode] = useState(null);
+  const [noticeKey, setNoticeKey] = useState(null);
 
   const loadStatus = useCallback(async () => {
     if (!window.accountAPI?.status) {
@@ -76,12 +78,19 @@ const AccountSettings = () => {
     if (!window.accountAPI?.[method] || busy) return;
     setBusy(action);
     setErrorCode(null);
+    setNoticeKey(null);
     try {
       const result = await window.accountAPI[method]();
       if (result?.ok && result.status) {
         setStatus(result.status);
         if (result.status.errorCode) {
           setErrorCode(result.status.errorCode);
+        }
+        // Lokal wurde getrennt, aber der Server hat den Widerruf nicht
+        // bestätigt: Der Nutzer muss wissen, dass die Sitzung dort noch
+        // bestehen kann, und sie in der Weboberfläche prüfen.
+        if (action === 'disconnect' && result.status.remoteRevoked === false) {
+          setNoticeKey('settings.account.remoteRevokeFailed');
         }
       } else {
         setErrorCode(result?.error?.code || 'ACCOUNT_ERROR');
@@ -162,6 +171,12 @@ const AccountSettings = () => {
         {!loading && status?.storageError && (
           <p role="alert" style={{ color: '#ef4444', marginTop: '12px' }}>
             {t('settings.account.storageProblem')}
+          </p>
+        )}
+
+        {!loading && noticeKey && (
+          <p role="status" style={{ color: '#f59e0b', marginTop: '12px' }}>
+            {t(noticeKey)}
           </p>
         )}
 

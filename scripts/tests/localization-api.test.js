@@ -22,6 +22,7 @@ const { createLocalizationAPI, LocalizationAccessError } = require("../../electr
 const { validatePluginLocalization } = require("../../electron/core/localization/PluginLocalization");
 const PluginPackageInstaller = require("../../electron/core/plugins/update/PluginPackageInstaller");
 const ZipArchive = require("../../electron/core/plugins/update/ZipArchive");
+const SettingsManager = require("../../electron/core/storage/SettingsManager");
 
 console.log("==========================================");
 console.log("Localization-API-Tests");
@@ -422,7 +423,28 @@ test("Theme-API: fremde Themes und globale Texte blockiert", () => {
 // Katalogverwaltung / Service
 // ─────────────────────────────────────────────
 
-function createService(userData) {
+// Die Tests dürfen nicht von der Host-Systemsprache oder persistierten
+// Einstellungen abhängen: Die Sprache wird pro Test explizit vorgegeben und
+// SettingsManager-Schreibzugriffe bleiben vollständig im Speicher.
+const originalSettingsGet = SettingsManager.get;
+const originalSettingsUpdate = SettingsManager.update;
+let storedLanguagePreference = "de-DE";
+
+function restoreSettingsManager() {
+  SettingsManager.get = originalSettingsGet;
+  SettingsManager.update = originalSettingsUpdate;
+}
+
+SettingsManager.get = () => ({ language: storedLanguagePreference });
+SettingsManager.update = (data) => {
+  if (data && typeof data.language === "string") {
+    storedLanguagePreference = data.language;
+  }
+  return { ok: true };
+};
+
+function createService(userData, preference = "de-DE") {
+  storedLanguagePreference = preference;
   const service = new LocalizationService();
   service.getUserDataPath = () => userData;
   service.initialize();
@@ -527,7 +549,7 @@ test("Service: Theme-Kataloge und Metadaten aus userData", () => {
   service.setLanguage("en-US");
   assert.strictEqual(service.getThemeMetadata("midnight", { name: "Fallback" }).name, "Midnight");
 
-  service.setLanguage("system");
+  service.setLanguage("de-DE");
   service.reset();
 });
 
@@ -547,6 +569,39 @@ test("Service: Sprachwechsel benachrichtigt Plugin-Listener und entfernt sie bei
   service.disposePluginAPI("mediahub");
   service.setLanguage("de-DE");
   assert.deepStrictEqual(seen, ["en-US"]);
+
+  service.reset();
+});
+
+test("Service: englische Locale liefert englische Texte ohne Host-Abhängigkeit", () => {
+  const userData = tempDir("service-en");
+  const service = createService(userData, "en-US");
+
+  assert.strictEqual(service.getState().locale, "en-US");
+  assert.strictEqual(service.getState().preference, "en-US");
+  assert.strictEqual(service.t("settings.account.title"), "WebRadio account");
+
+  const plugin = service.provisionPluginCatalogs("mediahub", pluginLocalization());
+  assert.strictEqual(plugin.ok, true, JSON.stringify(plugin));
+  assert.strictEqual(service.t("plugin.mediahub.settings.title"), "Settings");
+
+  const theme = service.provisionThemeCatalogs("midnight", themeLocalization());
+  assert.strictEqual(theme.ok, true, JSON.stringify(theme));
+  assert.strictEqual(
+    service.getThemeMetadata("midnight", { name: "Fallback" }).name,
+    "Midnight"
+  );
+
+  // Expliziter Wechsel auf Deutsch liefert die deutschen Texte.
+  const switched = service.setLanguage("de-DE");
+  assert.strictEqual(switched.ok, true);
+  assert.strictEqual(service.getState().locale, "de-DE");
+  assert.strictEqual(service.t("settings.account.title"), "WebRadio-Konto");
+  assert.strictEqual(service.t("plugin.mediahub.settings.title"), "Einstellungen");
+  assert.strictEqual(
+    service.getThemeMetadata("midnight", { name: "Fallback" }).name,
+    "Mitternacht"
+  );
 
   service.reset();
 });
@@ -573,9 +628,7 @@ function packageZip(id, version, localization) {
 asyncTest("Update: Kataloge werden mitinstalliert und bei Rollback zurückgesetzt", async () => {
   const root = tempDir("update-l10n");
   const userData = path.join(root, "userData");
-  const service = new LocalizationService();
-  service.getUserDataPath = () => userData;
-  service.initialize();
+  const service = createService(userData, "de-DE");
 
   service.provisionPluginCatalogs("mediahub", {
     "de-DE": { settings: { title: "Alt" } },
@@ -652,9 +705,7 @@ asyncTest("Update: Kataloge werden mitinstalliert und bei Rollback zurückgesetz
 asyncTest("Update: Version ohne Übersetzungen entfernt Kataloge mit Backup", async () => {
   const root = tempDir("update-l10n-clear");
   const userData = path.join(root, "userData");
-  const service = new LocalizationService();
-  service.getUserDataPath = () => userData;
-  service.initialize();
+  const service = createService(userData, "de-DE");
 
   service.provisionPluginCatalogs("mediahub", {
     "de-DE": { settings: { title: "Alt" } },
@@ -731,6 +782,7 @@ test("Isolation: createPluginAPI validiert IDs, keine Pfadübernahme", () => {
     console.log("Fehlgeschlagen:");
     failures.forEach(({ name, error }) => console.log(`  - ${name}: ${error.message}`));
   }
+  restoreSettingsManager();
   try {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   } catch { /* best effort */ }

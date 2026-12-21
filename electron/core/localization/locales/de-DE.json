@@ -115,6 +115,7 @@
       "lastSeenLabel": "Letzte Aktivität",
       "sessionOnly": "Sicherer Speicher (safeStorage) ist nicht verfügbar. Die Anmeldung gilt nur für diese Sitzung und wird nicht auf der Festplatte gespeichert.",
       "storageProblem": "Der gespeicherte Anmeldezustand konnte nicht gelesen oder gespeichert werden.",
+      "remoteRevokeFailed": "Das Konto wurde auf diesem Gerät getrennt. Der Server konnte die Sitzung nicht widerrufen. Bitte prüfe die verknüpften Geräte in deinem WebRadio-Webkonto.",
       "errors": {
         "generic": "Die Aktion konnte nicht abgeschlossen werden. Bitte versuche es erneut.",
         "permissionDenied": "Diese Aktion ist nur im Einstellungsfenster erlaubt.",
@@ -130,6 +131,7 @@
         "suspended": "Dieses Konto ist gesperrt.",
         "mfaRequired": "Für dieses Konto ist eine zusätzliche Bestätigung erforderlich. Bitte melde dich erneut an.",
         "deviceRevoked": "Dieses Gerät wurde getrennt. Bitte verknüpfe es erneut.",
+        "deviceLimitReached": "Die maximale Anzahl aktiver Desktop-Geräte ist erreicht. Bitte trenne zuerst ein Gerät in deinem WebRadio-Webkonto.",
         "refreshExpired": "Die Anmeldung ist abgelaufen. Bitte verknüpfe das Konto erneut.",
         "sessionReused": "Die Sitzung wurde aus Sicherheitsgründen widerrufen. Bitte verknüpfe das Konto erneut.",
         "sessionRevoked": "Die Sitzung ist nicht mehr gültig. Bitte verknüpfe das Konto erneut.",
