@@ -855,11 +855,16 @@ class AccountAuthService {
         }
       } catch (error) {
         const normalized = normalizeError(error);
-        if (normalized.code === "NETWORK_ERROR" || normalized.code === "SERVER_ERROR") {
+        if (
+          normalized.code === "NETWORK_ERROR" ||
+          normalized.code === "SERVER_ERROR" ||
+          normalized.code === "RATE_LIMITED"
+        ) {
           // Nach erfolgreichem Code-Tausch sind kurze Netzwerk-/Serverausfälle
-          // tolerierbar: Tokens bleiben verschlüsselt gespeichert und der
-          // Status meldet offline, damit ein späterer Refresh erneut prüft.
-          this._offline = true;
+          // und Rate-Limits tolerierbar: Tokens bleiben verschlüsselt gespeichert,
+          // damit ein späterer Refresh den Zustand klärt und die Sitzung weiter
+          // widerrufbar bleibt. Nur echte Netzwerk-/Serverfehler gelten als offline.
+          this._offline = normalized.code !== "RATE_LIMITED";
           this._lastErrorCode = normalized.code;
         } else {
           // Jeder andere Fehler nach dem Speichern der Tokens (z. B.

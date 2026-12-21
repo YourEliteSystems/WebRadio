@@ -1134,6 +1134,66 @@ test("Netzwerkfehler bei /me nach Token-Austausch bleibt offline-tolerant", asyn
   );
 });
 
+test("Rate-Limit bei /me nach Token-Austausch lässt Tokens intakt und heilt beim Refresh", async () => {
+  const filePath = tempFile("vault-fetchme-ratelimit.json");
+  let meLimited = true;
+  let tokenRequests = 0;
+  let meRequests = 0;
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith("/api/v1/desktop/token")) {
+      tokenRequests += 1;
+      return jsonResponse(
+        200,
+        tokenBody({
+          access_token: "wbr_da_ratelimited_access",
+          refresh_token: "wbr_dr_ratelimited_refresh",
+        })
+      );
+    }
+    if (url.endsWith("/api/v1/desktop/me")) {
+      meRequests += 1;
+      if (meLimited) {
+        return jsonResponse(429, { error: "rate_limited" });
+      }
+      assert.strictEqual(options.headers.Authorization, "Bearer wbr_da_ratelimited_access");
+      return jsonResponse(200, profileBody({ displayName: "Nach Rate-Limit geladen" }));
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const service = new AccountAuthService({
+    safeStorage: createFakeSafeStorage(),
+    filePath,
+    baseUrl: "http://127.0.0.1:3000",
+    isPackaged: false,
+    shell: createLoopbackShell(),
+    fetchImpl,
+    version: "1.0.8",
+    locale: "de",
+  });
+
+  const linked = await service.connect();
+  assert.strictEqual(linked.connected, true);
+  assert.strictEqual(linked.offline, false);
+  assert.strictEqual(linked.errorCode, "RATE_LIMITED");
+  assert.strictEqual(
+    new AccountTokenStore({ safeStorage: createFakeSafeStorage(), filePath }).load().refreshToken,
+    "wbr_dr_ratelimited_refresh"
+  );
+  assert.strictEqual(service.getStatus().connected, true);
+
+  meLimited = false;
+  const refreshed = await service.refresh();
+  assert.strictEqual(refreshed.connected, true);
+  assert.strictEqual(refreshed.errorCode, null);
+  assert.strictEqual(refreshed.account.displayName, "Nach Rate-Limit geladen");
+  assert.strictEqual(tokenRequests, 1, "Kein neuer Code-Tausch nötig");
+  assert.strictEqual(meRequests, 2);
+  assert.strictEqual(
+    new AccountTokenStore({ safeStorage: createFakeSafeStorage(), filePath }).load().refreshToken,
+    "wbr_dr_ratelimited_refresh"
+  );
+});
+
 test("Serverseitig widerrufene Verknüpfung kann nach Token-Löschung erneut hergestellt werden", async () => {
   const filePath = tempFile("vault-relink.json");
   const safeStorage = createFakeSafeStorage();

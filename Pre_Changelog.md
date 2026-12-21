@@ -23,7 +23,7 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 - `docs/PRIVACY.md`, `package.json`
 
 **Beschreibung der Änderung:**
-Die Desktop-App unterstützt die Verknüpfung mit einem WebRadio-Webkonto über OAuth 2.0 Authorization Code mit PKCE S256, Systembrowser und strikt an 127.0.0.1 gebundenem Loopback-Callback. Access-Tokens sind kurzlebig, Refresh-Tokens werden rotiert und bei Wiederverwendung wird die Sitzung widerrufen. Tokens verlassen den Main-Prozess nie und werden über `safeStorage` im OS-Keychain gespeichert; ohne sicheren Speicher wird fail-closed abgelehnt. Die IPC-Kanäle `account:status|connect|cancel|disconnect|refresh` sind auf das Settings-Fenster beschränkt und liefern keine Tokens oder Rohfehler. Die Einstellungen zeigen Kontostatus, Gerät, Offline-/Fehlerzustände sowie Verbinden, Aktualisieren und Trennen; die Website-Basis-URL ist zentralisiert und validiert. Der HTTP-Request-Timeout umfasst jetzt auch das Lesen des Antwort-Bodys.
+Die Desktop-App unterstützt die Verknüpfung mit einem WebRadio-Webkonto über OAuth 2.0 Authorization Code mit PKCE S256, Systembrowser und strikt an 127.0.0.1 gebundenem Loopback-Callback. Access-Tokens sind kurzlebig, Refresh-Tokens werden rotiert und bei Wiederverwendung wird die Sitzung widerrufen. Tokens verlassen den Main-Prozess nie und werden über `safeStorage` im OS-Keychain gespeichert; ohne sicheren Speicher wird fail-closed abgelehnt. Die IPC-Kanäle `account:status|connect|cancel|disconnect|refresh` sind auf das Settings-Fenster beschränkt und liefern keine Tokens oder Rohfehler. Die Einstellungen zeigen Kontostatus, Gerät, Offline-/Fehlerzustände sowie Verbinden, Aktualisieren und Trennen; die Website-Basis-URL ist zentralisiert und validiert. Der HTTP-Request-Timeout umfasst jetzt auch das Lesen des Antwort-Bodys. Ein Rate-Limit (HTTP 429) direkt nach dem Code-Tausch bei `/api/v1/desktop/me` wird als vorübergehend behandelt: Die neu ausgestellten Tokens bleiben gespeichert, die Sitzung bleibt widerrufbar und ein späterer Refresh klärt den Zustand.
 
 **Grund und Ziel der Änderung:**
 Sichere, widerrufbare Kontoverknüpfung zwischen Desktop-App und Website-API gemäß Phase 6, einschließlich Schutz vor Token-Diebstahl, Redirects, CSRF/Replay und unsicherer Speicherung.
@@ -34,10 +34,23 @@ Sichere, widerrufbare Kontoverknüpfung zwischen Desktop-App und Website-API gem
 - `scripts/tests/account-auth.test.js` (neu)
 
 **Beschreibung der Änderung:**
-Automatisierte Node-Tests für TokenStore (safeStorage fail-closed, Klartextschutz), OAuth-/PKCE-/Loopback-Ablauf, Origin- und Redirect-Schutz, Refresh-Rotation, Single-Flight, Offline-/Timeout-Verhalten, serverseitige Widerrufssignale (`device_revoked`, `account_suspended`, `reuse_detected`), IPC-Beschränkung, Preload-Isolation, Lokalisierung und UI-Integration (29 Tests).
+Automatisierte Node-Tests für TokenStore (safeStorage fail-closed, Klartextschutz), OAuth-/PKCE-/Loopback-Ablauf, Origin- und Redirect-Schutz, Refresh-Rotation, Single-Flight, Offline-/Timeout-Verhalten, Rate-Limits nach dem Token-Austausch, serverseitige Widerrufssignale (`device_revoked`, `account_suspended`, `reuse_detected`), IPC-Beschränkung, Preload-Isolation, Lokalisierung und UI-Integration (30 Tests).
 
 **Grund und Ziel der Änderung:**
 Regressionsschutz für die neue Kontoverknüpfung. Die Tests verwenden ein gemocktes `safeStorage`; echte Windows-Keychain-/Electron-Tests bleiben eine getrennte Release-Prüfung.
+
+### Änderung 3: Vorbereitende Lint-Korrekturen für die CI
+
+**Betroffene Komponenten:**
+- `electron/core/services/MusicBrainzService.js`
+- `electron/plugins/isolation/PluginEgressNetwork.js`
+- `eslint.config.js`
+
+**Beschreibung der Änderung:**
+Bestehende, nicht zur Kontoverknüpfung gehörende ESLint-Blocker wurden ohne Laufzeitänderung behoben: Die absichtliche Kontrollzeichen-Regex erhält eine begründete Disable-Direktive, ein unnötiger Try/Catch-Rethrow wurde durch direktes `await` ersetzt, und die ESLint-Konfiguration parst die ESM-Test-Fixtures unter `scripts/tests/fixtures/**/*.js` als Module.
+
+**Grund und Ziel der Änderung:**
+`npm run lint` und die CI-Checks sollen für den Release-Branch vollständig grün sein; die Fehler bestanden bereits auf `main` und blockierten die CI-Prüfungen.
 
 ---
 
