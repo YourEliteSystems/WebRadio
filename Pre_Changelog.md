@@ -4,6 +4,35 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 
 ---
 
+## 2026-12-22 – Letzte technische Entscheidungen vor der RC2-Veröffentlichung (Aufgaben A–D, keine Produktänderung)
+
+**Desktop-Branch:** `release/1.0.8-rc.2` bei Code-Commit `eb54033d77460b64fc6f29d2ecf342c475d7a404` (PR #49, unverändert); Doku-Basis `c9c390ac86237126b53802ae5a4301a878af9546`
+**Website-Branch:** `fix/integration-db-close` bei `de238238449f1adf3c0c4ee01dbb5261ca30252e` (PR #11, unverändert)
+
+### Änderungen
+- Keine Produktcode-, Lockfile-, Datenbank- oder Artefaktänderung; keine Dependency-Updates, kein Merge, kein Tag, kein GitHub-Release, kein Deployment, keine Stable-Freigabe. Artefakte `dist/rc2/` unverändert.
+- **Aufgabe A – Electron-Plan:** neues Dokument `docs/releases/1.0.8-rc.2-electron-update-plan.md` mit Ausgangslage 44.4.1, Advisory-Zuordnung (#143/#144/#145/#148), Verfügbarkeit von 44.9.1 und 44.13.3, Chromium-/Node-/V8-/ABI-Vergleich, Breaking Changes, Native Modules, electron-builder, Plugin-/IPC-/Audio-/Sandbox-Auswirkungen, isoliertem Update- und Testplan sowie Abbruchkriterien. Keine Änderung an `package.json` oder `package-lock.json`.
+- **Aufgabe B – Read the Docs:** `docs/Readme.md` verlinkt die Roadmap auf `https://github.com/YourEliteSystems/WebRadio/blob/main/ROADMAP.md` statt auf das fehlende `../ROADMAP.md`; `mkdocs.yml` nimmt `releases/1.0.8-rc.2.md` in die Release-Notes-Navigation auf und führt `EgressGate-Phase3-4-Report-Final.md`, `LEGAL_DESKTOP_ACCOUNT_LINKING_REVIEW.md`, `releases/1.0.8-rc.2-acceptance.md`, `releases/1.0.8-rc.2-electron-update-plan.md` und `releases/1.0.8-rc.2-release-path-decision.md` in `not_in_nav`. Lokaler `python -m mkdocs build --strict` grün (0 Warnungen). RTD-Neubau nach Push im Abschlussbericht.
+- **Aufgabe C – Release-Wege:** neues Dokument `docs/releases/1.0.8-rc.2-release-path-decision.md` mit bisherigem Prozess (RC1-Beleg), Vergleich Tag-Workflow-Neubau (Windows + Linux, neue Hashes, sofortiges Pre-Release, fehlende Pflichtangaben im automatischen Release-Notes-Generator, Draft nur über `workflow_dispatch`) gegen Windows-only mit `dist/rc2` (unveränderte Hashes, nur Windows-`rc.yml`, kein Linux-Feed, Tag-Anlage kann Workflow auslösen), Empfehlung und Voraussetzungen.
+- **Aufgabe D – CI/RTD:** `docs/releases/1.0.8-rc.2-release-draft.md` (Prüfstatus, CI/RTD-Zwischenstand, Release-Body-Hinweise, Blocker, Empfehlung), `docs/releases/1.0.8-rc.2.md` (CI/macOS und Read the Docs), `docs/releases/1.0.8-rc.2-dependabot-triage.md` (Verweis auf Update-Plan) und `docs/releases/1.0.8-rc.2-acceptance.md` (Abschnitt 26) aktualisiert. PR-Beschreibung #49 mit Nachtrag 6 ergänzt.
+
+### Prüfung
+- Electron: npm Registry und GitHub-Releases-API (22.12.2026): 44.9.1 verfügbar (2026-10-20, Zielbranch `44-x-y`, Integrität `sha512-x/tECF…Dmw==`), 44.13.3 verfügbar (2026-12-18, `sha512-VFCku…flNg==`), npm-Tag `44-x-y` = 44.13.3; alle vier Electron-Advisories außerhalb der verwundbaren Bereiche; Electron-Node 24.21.0 → 24.22.0/24.24.0, ABI `modules` 149 unverändert. Keine Exploits/PoCs ausgeführt.
+- Native Module/Build: `register-scheme` 1.0.0 (N-API, optional) und `@parcel/watcher` 2.6.0 (über `sass`, N-API) im gepackten `app.asar.unpacked`; `ffmpeg-static` und `native/win-sandbox` ABI-unabhängig; electron-builder 26.15.3 unverändert; keine Codeänderung.
+- MkDocs strict: `python -m mkdocs build --strict` lokal Exit 0, keine Warnungen (vorher 2 Warnungen: vier Seiten nicht in `nav`, `Readme.md` → `../ROADMAP.md`).
+- CI (`c9c390a`): 22/23 Checks erfolgreich; `build (macos-latest)` extern ohne Runner-Kapazität abgebrochen (Run `51162657754`, Job `158011693934`, 20:31:51–20:46:53 UTC, 0 Schritte; Annotation „The job was not acquired by Runner of type hosted even after multiple attempts“). `b501668`: 23/23 inklusive macOS. Read the Docs bis `c9c390a`: `failure` (Build `36867395`, 36 s). Neuer Doku-Korrektur-Commit, CI- und RTD-Ergebnis im Abschlussbericht.
+- Release-Wege: `release.yml` vollständig gelesen, RC1-Release-Assets und Metadaten geprüft (9 Assets, Pre-Release, Zielcommit `9a2a5d3`), lokale `dist/rc2`-Dateien und `rc.yml` gelesen, Release-Notes-Generator für `1.0.8-rc.2` erzeugt (1316 Zeichen; Pflichtangaben fehlen), Workflow-Auslöseverhalten bei Tag-Anlage recherchiert. Kein Tag und kein Workflow ausgelöst.
+- Keine Tests außer MkDocs neu ausgeführt; frühere RC2-Testnachweise bleiben gültig.
+
+### Ergebnis
+- **Electron:** Mindestziel 44.9.1 bestätigt; 44.13.3 als Testkandidat empfohlen, 44.9.1 als Fallback. Update bleibt offen und braucht separate Freigabe; RC2 weiterhin nicht freigegeben.
+- **Read the Docs:** Ursache und minimale Korrektur umgesetzt; lokaler Strict-Build grün; RTD-Neubau zu bestätigen.
+- **Release-Wege:** Windows-only mit `dist/rc2` erhält die geprüften Hashes, hat aber keinen Linux-Feed und braucht Schutz vor ungewollter Tag-Workflow-Auslösung. Tag-Workflow baut Windows + Linux neu, veröffentlicht sofort und braucht vorher korrigierte Release-Notes; Draft nur über `workflow_dispatch` mit `draft=true`.
+- **CI:** macOS-Ausfälle auf `eb54033`, `81f808a`, `c9c390a` sind externe Runner-Ausfälle; auf `b501668` 23/23 grün. Read-the-Docs-Fehler ist ein Doku-Fehler, kein Produktcodefehler.
+- Kein Merge, kein Tag, kein Release, kein Deployment, keine Stable-Freigabe; Hauptarbeitsordner `Sicherung` unverändert. **Stable 1.0.8: `NICHT FREIGEGEBEN`.**
+
+---
+
 ## 2026-12-22 – Dependency-Security-Triage und RC2-Release-Vorbereitung (Aufgabe A/B, keine Produktänderung)
 
 **Desktop-Branch:** `release/1.0.8-rc.2` bei Code-Commit `eb54033d77460b64fc6f29d2ecf342c475d7a404` (PR #49, unverändert); Doku-HEAD vor diesem Eintrag `81f808a70eff00ac64941dcc758a1604b5848a89`
