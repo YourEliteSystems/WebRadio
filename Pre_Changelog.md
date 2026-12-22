@@ -4,6 +4,32 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 
 ---
 
+## 2026-12-22 – Abschließende Release-Abnahme RC2 (Audit, keine Produktänderung)
+
+**Desktop-Branch:** `release/1.0.8-rc.2` bei `eb54033d77460b64fc6f29d2ecf342c475d7a404` (PR #49, unverändert)
+**Website-Branch:** `fix/integration-db-close` bei `de238238449f1adf3c0c4ee01dbb5261ca30252e` (PR #11, unverändert); `master` `058ed9ec46dd570be2b5dc5883f0db3c1865b394`
+
+### Änderungen
+- Keine Produktcode-, Datenbank- oder Artefaktänderung, kein Neubau.
+- `docs/releases/1.0.8-rc.2-acceptance.md`: neuer Abschnitt 24 (abschließende Release-Abnahme: Repo-/PR-Status, CI, vollständige Prüfnachweise, finale Artefaktdaten, Sicherheits-/Datenschutzbewertung, Blockaden, Empfehlung RC2/Stable) sowie Konsistenzhinweise in den Abschnitten 5, 12, 13, 14, 16, 17, 18, 19 und 20.
+- PR-Beschreibung #49: veraltete Zwischenbuild-Artefaktwerte durch finale Werte ersetzt; Nachträge 3 und 4 ergänzt.
+
+### Prüfung
+- GitHub-Status (22.12.2026): Desktop PR #49 offen, nicht gemergt, `mergeable=true`, `mergeable_state=unstable`; 5 Commits, 14 Dateien, +583/−8. Website PR #11 offen, nicht gemergt, `mergeable=true`, `clean`, 6/6 Checks grün; Website PR #12 offen (nicht Teil von RC2, 6/6 Checks grün); Website #1 offen.
+- CI Desktop `eb54033`: 23 Check-Läufe, 22 erfolgreich, 1 abgebrochen (`build (macos-latest)` im Workflow `Build WebRadio`, 0 Schritte, `runner_id 0`, „The job was not acquired by Runner of type hosted even after multiple attempts“; externes Runner-Problem, kein Codefehler). Kein laufender Job; kein Re-Run ausgelöst.
+- Desktop: `final-desktop.log` BUILD=0; `final-desktop-test.log` TEST=0 inkl. `account-auth.test.js` 31/31; Lint 0 Fehler/201 Warnungen; i18n-Validierung Exit 0; Release-Validator `1.0.8-rc.2` erfolgreich. CI-Build-, Test- und Lint-Jobs auf `eb54033` erfolgreich.
+- Website: Unit 113 Suites/1325 Tests; Integration 17 Suites bestanden/1 übersprungen (263 Tests bestanden/6 übersprungen), Exit 0, keine Open-Handle-Warnung; Typecheck Exit 0; Lint 0 Fehler/14 Warnungen; i18n-Audit Exit 0 (Altbestand nicht migrierter Dateien bleibt).
+- Account-Linking, Vault/Persistenz, DPAPI/safeStorage, Refresh, Trennen/Widerruf: Ergebnisse aus Abschnitt 23 erneut gegen die Protokolle geprüft (gepackter RC2-Portable-Build, lokale Website/Test-DB/Testkonto, Laufzeit-Netzwerkumlenkung, kein Produktionstest).
+- Finale Artefakte `dist/rc2/` erneut entpackt und geprüft: Installer 139.821.528 Bytes SHA-256 `3e849c2147a29a7c4367a8c0815ebc70a6f13827abc1e719cbeca817455f533d`, Portable 139.614.226 Bytes SHA-256 `1943f570ea070c6338a9db4f76eabff2422d489b3918971cad0ebce6922c4a82`, Blockmap 147.405 Bytes SHA-256 `022edc1f884f27ce25ef6e01f8fd78b9e641420a5bf9b8006fbf31f439ea3b04` (v2, 6684 Blöcke, Summe = Installergröße), `rc.yml` 364 Bytes SHA-256 `e1e7557f6daa1d19354c478c1f1600002ade87df06cfb013255bbd9609e9f7c2` (Version `1.0.8-rc.2`, Größe/SHA-512 passen zum Installer), `SHA256SUMS.txt` OK; `app.asar` in beiden identisch `516e2749affb3684981dd84fa80c58f011253dc87d123ec6b0a8046119509788`; `package.json` `webradio@1.0.8-rc.2`; `app-update.yml` Kanal `rc`; `ffmpeg.exe` in beiden vorhanden (82.797.568 Bytes, SHA-256 `04e1307997530f9cf2fe35cba2ca7e8875ca91da02f89d6c7243df819c94ad00`); beide `NotSigned`.
+- Sicherheit: keine Tokens/Secrets (`wbr_da_`, `wbr_dr_`, `wbr_ac_`, Testpasswort) in Diff, Logs, App-Stdout, Website-Dev-Log, Profildateien oder extrahierten Artefakten; geschützte Bereiche (IPC-Trust, K-6, Plugin-Broker, AudioEngine/AudioWorklet/PCM/DSP/EQ, FFmpeg-Architektur, Sandbox) im RC2-Diff unverändert. Produktion nur lesend geprüft.
+
+### Ergebnis
+- **RC2:** `RC2 BEDINGT RELEASEFÄHIG` als ausdrücklich gekennzeichnete, unsignierte GitHub-Vorabversion; Einschränkungen: unsignierte Artefakte, kein positiver Produktionstest mit dediziertem Testkonto, rechtliche Freigabe der Datenschutzerklärung ausstehend (veröffentlichte Fassung Stand 31.10.2026 mit Platzhaltern, ohne Desktop-Verknüpfung), extern abgebrochener macOS-CI-Job.
+- **Stable 1.0.8:** `NICHT FREIGEGEBEN` (rechtliche Freigabe/Datenschutzerklärung, Produktionstest, Code-Signing, vollständig grüne CI, Merges PR #49/Website #11/#12, Neubau mit neuen Hashes).
+- Kein Merge, kein Tag, kein GitHub-Release, kein Deployment, keine Stable-Freigabe; Hauptarbeitsordner unverändert.
+
+---
+
 ## 2026-12-22 – Account-Linking im gepackten RC2-Build untersucht (keine Produktänderung)
 
 **Desktop-Branch:** `release/1.0.8-rc.2` (ab `dd62c09d2576b39075a806ad05cf4028762f7b61`)
