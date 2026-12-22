@@ -1,4 +1,4 @@
-const { BrowserWindow, shell } = require("electron");
+const { app, BrowserWindow, shell } = require("electron");
 const path = require("path");
 const { fileURLToPath } = require("url");
 const { getWindowIcon } = require("../icons");
@@ -185,6 +185,16 @@ function createMainWindow(isDev) {
 
   attachRendererDiagnostics(window);
   installNavigationGuards(window, { mainPage: MAIN_DOCUMENT_PATH });
+
+  // Das Schließen des Hauptfensters beendet die App nicht: WebRadio läuft im
+  // Tray weiter (Wiedergabe, Tray-Menü). Erst ein explizites Beenden setzt
+  // app.isQuiting (Tray "Beenden" oder before-quit) und lässt das Fenster
+  // wirklich schließen. Nebenfenster (Einstellungen) schließen normal.
+  window.on("close", (event) => {
+    if (app.isQuiting) return;
+    event.preventDefault();
+    window.hide();
+  });
 
   window.loadFile(MAIN_DOCUMENT_PATH);
 

@@ -207,6 +207,15 @@ export default function PlayerBar({
     if (!analyser) return;
 
     const ctx = canvas.getContext('2d');
+
+    // Nur bei aktiver Wiedergabe animieren. Im Leerlauf lief die
+    // requestAnimationFrame-Schleife sonst dauerhaft mit (ca. 60 fps) und
+    // verursachte spürbare Renderer-/GPU-Last bei sichtbarem Fenster.
+    if (!effectivePlaying) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return undefined;
+    }
+
     const dataArray = new Uint8Array(analyser.frequencyBinCount);
     let animationId;
 
@@ -233,7 +242,7 @@ export default function PlayerBar({
 
     draw();
     return () => cancelAnimationFrame(animationId);
-  }, []);
+  }, [effectivePlaying]);
 
   const openSettings = () => {
     if (window.api?.openSettings) window.api.openSettings();

@@ -75,6 +75,12 @@ win:
         - x64
 
   icon: assets/icons/tray.ico
+
+  # Eigener Dateiname, damit die Portable-Version den NSIS-Installer
+  # nicht überschreibt (beide Targets teilen sonst artifactName).
+portable:
+  artifactName: "${productName}-${version}-win-${arch}-portable.${ext}"
+
   
   publish:
     provider: github

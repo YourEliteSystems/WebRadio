@@ -159,6 +159,7 @@ nav:
       - Download-Statistik: DOWNLOAD_STATS.md
   - Release Notes:
       - WebRadio 1.0.8 RC1: releases/1.0.8-rc.1.md
+      - WebRadio 1.0.8 RC2: releases/1.0.8-rc.2.md
   - Datenschutz:
       - Datenschutz: PRIVACY.md
       - Drittanbieter-Komponenten: THIRD_PARTY_NOTICES.md
@@ -167,11 +168,18 @@ nav:
 # navigation entries that do not point to a real file. Nothing is silenced.
 not_in_nav: |
   EgressGate-Lab.md
+  EgressGate-Phase3-4-Report-Final.md
   EgressGate-Phase3-4-Report.md
+  LEGAL_DESKTOP_ACCOUNT_LINKING_REVIEW.md
   Main-Plugin-Isolation.md
   MediaHub-Egress.md
   WebSession-Egress.md
   YTMusic-Sidecar-Requirements.md
+  releases/1.0.8-rc.2-acceptance.md
+  releases/1.0.8-rc.2-dependabot-triage.md
+  releases/1.0.8-rc.2-electron-update-plan.md
+  releases/1.0.8-rc.2-release-draft.md
+  releases/1.0.8-rc.2-release-path-decision.md
 
 validation:
   nav:

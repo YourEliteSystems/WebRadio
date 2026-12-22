@@ -66,9 +66,17 @@ möglich, soweit keine kontogebundene Funktion verwendet wird.
 - **Lokale Speicherung:** Access- und Refresh-Tokens werden ausschließlich
   verschlüsselt über den Schlüsseldienst des Betriebssystems (Electron
   `safeStorage`) in der Datei `account/desktop-vault.json` im
-  Anwendungsdatenverzeichnis abgelegt. Ist kein sicherer Schlüsseldienst
-  verfügbar (oder nutzt Linux nur `basic_text`), wird keine Datei geschrieben;
-  die Tokens bleiben dann nur im Speicher der laufenden Sitzung. Tokens werden
+  Anwendungsdatenverzeichnis abgelegt. In derselben verschlüsselten Datei
+  werden Ablaufzeiten, Berechtigungsumfang, Verknüpfungszeitpunkt sowie
+  zwischengespeicherte Profil- und Geräteinformationen (Anzeigename, Rolle,
+  Geräte-ID, Gerätename, Plattform, App-Version, letzte Aktivität) gespeichert.
+  E-Mail-Adresse, Passwort und Administrationsrechte werden weder übertragen
+  noch lokal gespeichert. Die Desktop-App erzeugt keine dauerhafte
+  Hardware-Kennung; die Geräte-ID wird serverseitig für die Verknüpfung
+  vergeben. Ist kein sicherer Schlüsseldienst verfügbar (oder nutzt Linux nur
+  `basic_text`), wird keine Datei geschrieben; die Tokens bleiben dann nur im
+  Speicher der laufenden Sitzung. Die Vault-Datei wird beim Trennen, beim
+  Widerruf und beim Erkennen eines widerrufenen Tokens gelöscht. Tokens werden
   niemals an den Renderer, an Plugins oder an Dritte weitergegeben und nicht
   protokolliert.
 - **Aufbewahrung:** Access-Tokens gelten 15 Minuten; Refresh-Tokens 30 Tage bei
@@ -84,6 +92,16 @@ möglich, soweit keine kontogebundene Funktion verwendet wird.
 - **Rechtsgrundlage (technische Einordnung, rechtlich zu prüfen):**
   Art. 6 Abs. 1 lit. b DSGVO für die Bereitstellung der Verknüpfung und
   Art. 6 Abs. 1 lit. f DSGVO für Sicherheits- und Missbrauchsschutzmaßnahmen.
+- **Verantwortlichkeit, Kontakt und Betroffenenrechte:** Verantwortlich für die
+  Kontoverknüpfung und die Verarbeitung auf der Website ist der im Impressum
+  der WebRadio-Website genannte Betreiber. Die Desktop-App verarbeitet die
+  lokalen Vault- und Einstellungsdaten auf dem Gerät der nutzenden Person.
+  Fragen zu Konto- und Verknüpfungsdaten sowie Betroffenenrechte (Auskunft,
+  Berichtigung, Löschung, Einschränkung, Widerspruch, Beschwerde bei einer
+  Aufsichtsbehörde) richten sich an die im Impressum und in der
+  Datenschutzerklärung der Website genannten Kontaktstelle. Die konkreten
+  Kontaktdaten werden vor Veröffentlichung aus den Betreiberangaben ergänzt;
+  die endgültige rechtliche Bewertung steht aus.
 
 ## Zusammenfassung der externen Datenflüsse
 
