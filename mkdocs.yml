@@ -172,6 +172,8 @@ not_in_nav: |
   MediaHub-Egress.md
   WebSession-Egress.md
   YTMusic-Sidecar-Requirements.md
+  releases/1.0.8-rc.2-dependabot-triage.md
+  releases/1.0.8-rc.2-release-draft.md
 
 validation:
   nav:
