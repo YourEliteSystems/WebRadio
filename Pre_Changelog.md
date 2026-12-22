@@ -17,13 +17,14 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 - `docs/releases/1.0.8-rc.2-acceptance.md`: Abschnitt 25 (Nachtrag 5) mit Ergebnissen beider Aufgaben und aktualisierter Empfehlung; Abschnitt 24.9 mit finalem CI-Ergebnis auf `81f808a` ergänzt.
 - `mkdocs.yml`: die zwei neuen internen Release-Dokumente in `not_in_nav` aufgenommen (keine zusätzlichen MkDocs-Warnungen).
 - PR-Beschreibung #49: Nachtrag 5 mit Verweis auf Triage, Release-Entwurf und aktualisierter Empfehlung.
+- Korrektur-Commit (nur Doku): CI-Abgleich auf `b501668` (23/23 Checks inklusive macOS), Präzisierung von Plattformkontext, `npm audit --omit=dev` und GitHub-Hinweis 50/51 in der Triage.
 
 ### Prüfung
 - GitHub (22.12.2026, ca. 19:30–20:00 UTC): Dependabot API 50 offene Alerts (3 kritisch, 30 hoch, 13 mittel, 4 niedrig; 48 development, 2 runtime); zusätzlich 22 auto-dismissed, 7 dismissed. `npm audit` (nur lesend): 65 verwundbare Paket-Einträge, `--omit=dev` 3 (`electron-updater`, `semver`, `ws`); 28 Advisories außerhalb der 50 offenen Alerts.
 - Triage: 0 × Kategorie 1, 1 × Kategorie 2 (`electron` #148 eMudhra-TLS), 34 × Kategorie 3, 15 × Kategorie 4, 0 × Kategorie 5/6/7. Keine kritische Runtime-Schwachstelle; `ws` #180 nicht erreichbar (`transport: "ipc"`), `semver` #202 nicht erreichbar (nur Einzelversions-APIs in electron-updater). Empfehlung: Electron `>= 44.9.1` vor RC2-Veröffentlichung, sonst nur mit ausdrücklicher Risikoakzeptanz; `ws` 7.5.14 und `semver` 7.8.6 vor Stable.
 - Dependabot-PRs #41–#45 offen, nicht gemergt; #41 Electron 45.2.3 `unstable` mit 3 fehlgeschlagenen Checks, #42–#45 mit Fehlschlägen bzw. `mergeable` unbekannt.
-- Release-Vorbereitung: PR #49 offen, `mergeable=true`, `unstable`; CI `81f808a`: 22/23 erfolgreich, `build (macos-latest)` extern ohne Runner abgebrochen (Run `51144392983`, 19:21:07 UTC, 0 Schritte). Website PR #11 offen, `clean`, 6/6 Checks und Vercel grün; PR #12 nicht Teil von RC2. Kein Tag/Release `v1.0.8-rc.2`.
-- Read the Docs: Commit-Status `failure` auf `eb54033` und `81f808a`; `mkdocs --strict` bricht ab (4 Seiten nicht in `nav`, `Readme.md`-Link `../ROADMAP.md` fehlt). Bestehend auf dem PR-Branch, kein Codefehler.
+- Release-Vorbereitung: PR #49 offen, `mergeable=true`, `unstable` (Read-the-Docs-Status); CI `81f808a`: 22/23 erfolgreich, `build (macos-latest)` extern ohne Runner abgebrochen (Run `51144392983`, 19:21:07 UTC, 0 Schritte); CI `b501668`: 23/23 erfolgreich inklusive macOS (Run `51160448831`, Job `158004030734`, 20:21:23–20:23:25 UTC). Website PR #11 offen, `clean`, 6/6 Checks und Vercel grün; PR #12 nicht Teil von RC2. Kein Tag/Release `v1.0.8-rc.2`.
+- Read the Docs: Commit-Status `failure` auf `eb54033`, `81f808a` und `b501668`; `mkdocs --strict` bricht ab (4 Seiten nicht in `nav`, `Readme.md`-Link `../ROADMAP.md` fehlt). Bestehend auf dem PR-Branch, kein Codefehler.
 - Artefakte `dist/rc2/` unverändert erneut geprüft: `sha256sum -c SHA256SUMS.txt` OK, SHA-512 des Installers = `rc.yml`, Blockmap v2 6684 Blöcke Summe = 139.821.528, `rc.yml` 364 Bytes, Runtime-Versionen im Asar (`discord-rpc` 4.0.1, `ws` 7.5.13, `electron-updater` 6.8.9, `semver` 7.7.4), beide `NotSigned`.
 - Keine Tests neu ausgeführt (nur lesende Prüfung); frühere Testnachweise aus Abschnitt 24 bleiben gültig.
 
