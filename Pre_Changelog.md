@@ -4,6 +4,27 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 
 ---
 
+## 2026-12-22 – Account-Linking im gepackten RC2-Build untersucht (keine Produktänderung)
+
+**Desktop-Branch:** `release/1.0.8-rc.2` (ab `dd62c09d2576b39075a806ad05cf4028762f7b61`)
+**Website-Branch:** `fix/integration-db-close` (`de238238449f1adf3c0c4ee01dbb5261ca30252e`, unverändert)
+
+### Änderungen
+- Keine Produktcode-Änderung. Untersucht: `electron/core/services/AccountAuthService.js`, `electron/core/services/AccountTokenStore.js`, `electron/core/ipc/accountHandlers.js`, `renderer/components/settings/AccountSettings.jsx`, `electron/core/config/webradioEndpoints.js`, `electron/preload.js`, `electron/core/app/SettingsWindow.js` und die gepackte `app.asar`. Der Verdacht (Konto werde nicht gespeichert oder nach Neustart nicht angezeigt) bestätigte sich nicht; im gepackten RC2-Build mit echtem `safeStorage`, Oberfläche und Neustart wurde kein Fehler reproduziert.
+- **Dokumentation:** `docs/releases/1.0.8-rc.2-acceptance.md`: Abschnitt 23 (Nachtrag 3) mit Testaufbau, Ergebnissen, Grenzen und Nachweis fehlender Tokens in Logs; Querverweise in den Abschnitten 8 und 9 ergänzt.
+
+### Prüfung
+- Gepackte finale Portable (`app.asar` SHA-256 `516e2749…9788`) mit isoliertem Profil, gegen lokale Website/Test-DB und Testkonto `e2e-desktop-link@webradio.test` (nur Test-DB); zur Laufzeit wurden die App-HTTP-Aufrufe auf die lokale Website umgelenkt, kein Quellcode-/Artefakt-Eingriff.
+- Verknüpfen, Vault-Erstellung (1072 Bytes, `encrypted=true`, kein Klartext), Kontozuordnung, vollständiges Beenden (0 Prozesse), Neustart (Konto/Status wiederhergestellt), Token-Refresh (Rotation, alter Access-Token 401, neuer 200), Trennen (Vault entfernt, DB `client_revoked`), Remote-Widerruf (`DEVICE_REVOKED`, Vault entfernt): bestanden.
+- Keine Tokens/Secrets (`wbr_da_`, `wbr_dr_`, `wbr_ac_`, Testpasswort) in App-Logs, App-Stdout, Website-Dev-Log oder Profildateien gefunden.
+- Produktion nur lesend geprüft (Zustimmungsseite/Chunks vorhanden, Fehlerantworten schema-gleich); keine Produktionsdaten geändert, kein Produktionskonto erstellt.
+
+### Grenzen
+- Positiver Test gegen die Produktionswebsite bleibt mangels dediziertem Produktionstestkonto blockiert (A1/A2); das vorhandene `%APPDATA%\webradio`-Profil wurde nicht verändert.
+- Keine Änderung an RC2-Bewertung/Blockaden (Signierung B3, Datenschutz A3, macOS-CI).
+
+---
+
 ## 2026-12-21 – Finalisierung zur Releasefähigkeit: C4-Visualizer-Fix, B1-CI-Fix, finale Artefakte
 
 **Desktop-Branch:** `release/1.0.8-rc.2` (ab `f682fb7d69c2727f29ca589d620f33aac31f02ce`)
