@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-25T10:23:55.905Z",
+  "generatedAt": "2026-12-26T09:50:52.493Z",
   "repository": "YourEliteSystems/WebRadio",
   "definition": "Counts only downloadable application packages. GitHub updater metadata, blockmaps, checksums and builder-debug files are excluded.",
-  "totalDownloads": 207,
+  "totalDownloads": 208,
   "platformDownloads": {
-    "other": 44,
+    "other": 45,
     "appimage": 77,
     "windows": 57,
     "arch": 29
@@ -15,9 +15,9 @@
       "name": "WebRadio 1.0.8 RC1",
       "publishedAt": "2026-11-12T20:51:46Z",
       "prerelease": true,
-      "downloads": 53,
+      "downloads": 54,
       "platforms": {
-        "other": 44,
+        "other": 45,
         "appimage": 4,
         "windows": 4,
         "arch": 1
@@ -31,7 +31,7 @@
         {
           "name": "rc.yml",
           "platform": "other",
-          "downloads": 39
+          "downloads": 40
         },
         {
           "name": "WebRadio-1.0.8-rc.1-linux-x86_64.AppImage",
