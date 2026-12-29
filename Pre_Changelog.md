@@ -4,6 +4,197 @@ Dieses Dokument enthält alle Änderungen während der Entwicklung. Für Release
 
 ---
 
+## 2026-12-22 – Letzte technische Entscheidungen vor der RC2-Veröffentlichung (Aufgaben A–D, keine Produktänderung)
+
+**Desktop-Branch:** `release/1.0.8-rc.2` bei Code-Commit `eb54033d77460b64fc6f29d2ecf342c475d7a404` (PR #49, unverändert); Doku-Korrektur-Stand `f933214c84300eae6339302e716741b0efcdd1e0`
+**Website-Branch:** `fix/integration-db-close` bei `de238238449f1adf3c0c4ee01dbb5261ca30252e` (PR #11, unverändert)
+
+### Änderungen
+- Keine Produktcode-, Lockfile-, Datenbank- oder Artefaktänderung; keine Dependency-Updates, kein Merge, kein Tag, kein GitHub-Release, kein Deployment, keine Stable-Freigabe. Artefakte `dist/rc2/` unverändert.
+- **Aufgabe A – Electron-Plan:** neues Dokument `docs/releases/1.0.8-rc.2-electron-update-plan.md` mit Ausgangslage 44.4.1, Advisory-Zuordnung (#143/#144/#145/#148), Verfügbarkeit von 44.9.1 und 44.13.3, Chromium-/Node-/V8-/ABI-Vergleich, Breaking Changes, Native Modules, electron-builder, Plugin-/IPC-/Audio-/Sandbox-Auswirkungen, isoliertem Update- und Testplan sowie Abbruchkriterien. Keine Änderung an `package.json` oder `package-lock.json`.
+- **Aufgabe B – Read the Docs:** `docs/Readme.md` verlinkt die Roadmap auf `https://github.com/YourEliteSystems/WebRadio/blob/main/ROADMAP.md` statt auf das fehlende `../ROADMAP.md`; `mkdocs.yml` nimmt `releases/1.0.8-rc.2.md` in die Release-Notes-Navigation auf und führt `EgressGate-Phase3-4-Report-Final.md`, `LEGAL_DESKTOP_ACCOUNT_LINKING_REVIEW.md`, `releases/1.0.8-rc.2-acceptance.md`, `releases/1.0.8-rc.2-electron-update-plan.md` und `releases/1.0.8-rc.2-release-path-decision.md` in `not_in_nav`. Lokaler `python -m mkdocs build --strict` grün (0 Warnungen). Read the Docs baute `f933214` erfolgreich (Build `36868847`, 44 s; kombinierter Status `success`).
+- **Aufgabe C – Release-Wege:** neues Dokument `docs/releases/1.0.8-rc.2-release-path-decision.md` mit bisherigem Prozess (RC1-Beleg), Vergleich Tag-Workflow-Neubau (Windows + Linux, neue Hashes, sofortiges Pre-Release, fehlende Pflichtangaben im automatischen Release-Notes-Generator, Draft nur über `workflow_dispatch`) gegen Windows-only mit `dist/rc2` (unveränderte Hashes, nur Windows-`rc.yml`, kein Linux-Feed, Tag-Anlage kann Workflow auslösen), Empfehlung und Voraussetzungen.
+- **Aufgabe D – CI/RTD:** `docs/releases/1.0.8-rc.2-release-draft.md` (Prüfstatus, CI/RTD-Endstand, Release-Body-Hinweise, Blocker, Empfehlung), `docs/releases/1.0.8-rc.2.md` (CI/macOS und Read the Docs), `docs/releases/1.0.8-rc.2-dependabot-triage.md` (Verweis auf Update-Plan) und `docs/releases/1.0.8-rc.2-acceptance.md` (Abschnitt 26) aktualisiert. PR-Beschreibung #49 mit Nachtrag 6 ergänzt.
+- **Status-Sync-Commit (nur Doku):** RTD-Erfolg (Build `36868847`) und CI-Endstand `f933214` (22/23, macOS extern zweimal abgebrochen) nachgetragen; `unstable`-Ursache korrigiert (extern abgebrochener macOS-Check, nicht Read the Docs); Release-Path-Formulierungen zu RC1-Release-Notes-Asset und Linux-Metadaten präzisiert.
+
+### Prüfung
+- Electron: npm Registry und GitHub-Releases-API (22.12.2026): 44.9.1 verfügbar (2026-10-20, Zielbranch `44-x-y`, Integrität `sha512-x/tECF…Dmw==`), 44.13.3 verfügbar (2026-12-18, `sha512-VFCku…flNg==`), npm-Tag `44-x-y` = 44.13.3; alle vier Electron-Advisories außerhalb der verwundbaren Bereiche; Electron-Node 24.21.0 → 24.22.0/24.24.0, ABI `modules` 149 unverändert. Keine Exploits/PoCs ausgeführt.
+- Native Module/Build: `register-scheme` 1.0.0 (N-API, optional) und `@parcel/watcher` 2.6.0 (über `sass`, N-API) im gepackten `app.asar.unpacked`; `ffmpeg-static` und `native/win-sandbox` ABI-unabhängig; electron-builder 26.15.3 unverändert; keine Codeänderung.
+- MkDocs strict: `python -m mkdocs build --strict` lokal Exit 0, keine Warnungen (vorher 2 Warnungen: vier Seiten nicht in `nav`, `Readme.md` → `../ROADMAP.md`).
+- CI: `b501668` 23/23 inklusive macOS; `c9c390a` 22/23 (macOS extern abgebrochen); `f933214` 22/23, macOS extern abgebrochen in Versuch 1 (Run `51174122262`, Job `158051335294`, 21:26:40–21:41:41 UTC) und Re-Run (Job `158063020029`, 21:43:15–21:58:17 UTC), jeweils 0 Schritte, Annotation „The job was not acquired by Runner of type hosted even after multiple attempts“. Read the Docs: `failure` bis `c9c390a` (Build `36867395`, 36 s), `success` auf `f933214` (Build `36868847`, 44 s; kombinierter Commit-Status `success`). PR #49 `unstable` wegen extern abgebrochenem macOS-Check. Status-Sync-Commit (nur Doku) startete einen neuen Lauf; Ergebnis im Abschlussbericht.
+- Release-Wege: `release.yml` vollständig gelesen, RC1-Release-Assets und Metadaten geprüft (9 Assets, Pre-Release, Zielcommit `9a2a5d3`), lokale `dist/rc2`-Dateien und `rc.yml` gelesen, Release-Notes-Generator für `1.0.8-rc.2` erzeugt (1316 Zeichen; Pflichtangaben fehlen), Workflow-Auslöseverhalten bei Tag-Anlage recherchiert. Kein Tag und kein Workflow ausgelöst.
+- Keine Tests außer MkDocs neu ausgeführt; frühere RC2-Testnachweise bleiben gültig.
+
+### Ergebnis
+- **Electron:** Mindestziel 44.9.1 bestätigt; 44.13.3 als Testkandidat empfohlen, 44.9.1 als Fallback. Update bleibt offen und braucht separate Freigabe; RC2 weiterhin nicht freigegeben.
+- **Read the Docs:** Ursache und minimale Korrektur umgesetzt; lokaler Strict-Build grün; RTD-Build `36868847` auf `f933214` erfolgreich (44 s).
+- **Release-Wege:** Windows-only mit `dist/rc2` erhält die geprüften Hashes, hat aber keinen Linux-Feed und braucht Schutz vor ungewollter Tag-Workflow-Auslösung. Tag-Workflow baut Windows + Linux neu, veröffentlicht sofort und braucht vorher korrigierte Release-Notes; Draft nur über `workflow_dispatch` mit `draft=true`.
+- **CI:** macOS-Ausfälle auf `eb54033`, `81f808a`, `c9c390a` und `f933214` (Versuch 1 und Re-Run) sind externe Runner-Ausfälle; auf `b501668` 23/23 grün, auf `f933214` 22/23. Read-the-Docs-Fehler war ein Doku-Fehler, kein Produktcodefehler; auf `f933214` behoben (Build `36868847`).
+- Kein Merge, kein Tag, kein Release, kein Deployment, keine Stable-Freigabe; Hauptarbeitsordner `Sicherung` unverändert. **Stable 1.0.8: `NICHT FREIGEGEBEN`.**
+
+---
+
+## 2026-12-22 – Dependency-Security-Triage und RC2-Release-Vorbereitung (Aufgabe A/B, keine Produktänderung)
+
+**Desktop-Branch:** `release/1.0.8-rc.2` bei Code-Commit `eb54033d77460b64fc6f29d2ecf342c475d7a404` (PR #49, unverändert); Doku-HEAD vor diesem Eintrag `81f808a70eff00ac64941dcc758a1604b5848a89`
+**Website-Branch:** `fix/integration-db-close` bei `de238238449f1adf3c0c4ee01dbb5261ca30252e` (PR #11, unverändert); `master` `058ed9ec46dd570be2b5dc5883f0db3c1865b394`
+
+### Änderungen
+- Keine Produktcode-, Lockfile-, Datenbank- oder Artefaktänderung; keine Dependency-Updates, kein Merge, kein Tag, kein GitHub-Release, kein Deployment, keine Stable-Freigabe. Artefakte `dist/rc2/` unverändert.
+- **Aufgabe A – Security-Triage:** neues Dokument `docs/releases/1.0.8-rc.2-dependabot-triage.md` mit vollständiger Tabelle aller 50 offenen Dependabot-Alerts (Advisory, Version, Pfad, Scope, Fix, Kategorie, Begründung), Auswertung nach Kategorien, empfohlenen Updates/Gegenmaßnahmen, Bewertung der Dependabot-PRs #41–#45 und offenen Fragen. Getrennter Arbeitsordner `%TEMP%\rc2-triage`.
+- **Aufgabe B – Release-Vorbereitung:** neues Dokument `docs/releases/1.0.8-rc.2-release-draft.md` mit Prüfstatus (PR #49, Website PR #11/#12, CI, macOS-Runner, Read-the-Docs, Artefakte/Hashes, `rc.yml`, `SHA256SUMS.txt`), unveröffentlichtem vollständigem GitHub-Release-Entwurf, Blockertabelle, Veröffentlichungsweg und Empfehlung. Getrennter Arbeitsordner `%TEMP%\rc2-release`.
+- `docs/releases/1.0.8-rc.2.md`: Bekannte Einschränkungen um Dependency-Advisories, macOS-CI und Read-the-Docs ergänzt.
+- `docs/releases/1.0.8-rc.2-acceptance.md`: Abschnitt 25 (Nachtrag 5) mit Ergebnissen beider Aufgaben und aktualisierter Empfehlung; Abschnitt 24.9 mit finalem CI-Ergebnis auf `81f808a` ergänzt.
+- `mkdocs.yml`: die zwei neuen internen Release-Dokumente in `not_in_nav` aufgenommen (keine zusätzlichen MkDocs-Warnungen).
+- PR-Beschreibung #49: Nachtrag 5 mit Verweis auf Triage, Release-Entwurf und aktualisierter Empfehlung.
+- Korrektur-Commit (nur Doku): CI-Abgleich auf `b501668` (23/23 Checks inklusive macOS), Präzisierung von Plattformkontext, `npm audit --omit=dev` und GitHub-Hinweis 50/51 in der Triage.
+
+### Prüfung
+- GitHub (22.12.2026, ca. 19:30–20:00 UTC): Dependabot API 50 offene Alerts (3 kritisch, 30 hoch, 13 mittel, 4 niedrig; 48 development, 2 runtime); zusätzlich 22 auto-dismissed, 7 dismissed. `npm audit` (nur lesend): 65 verwundbare Paket-Einträge, `--omit=dev` 3 (`electron-updater`, `semver`, `ws`); 28 Advisories außerhalb der 50 offenen Alerts.
+- Triage: 0 × Kategorie 1, 1 × Kategorie 2 (`electron` #148 eMudhra-TLS), 34 × Kategorie 3, 15 × Kategorie 4, 0 × Kategorie 5/6/7. Keine kritische Runtime-Schwachstelle; `ws` #180 nicht erreichbar (`transport: "ipc"`), `semver` #202 nicht erreichbar (nur Einzelversions-APIs in electron-updater). Empfehlung: Electron `>= 44.9.1` vor RC2-Veröffentlichung, sonst nur mit ausdrücklicher Risikoakzeptanz; `ws` 7.5.14 und `semver` 7.8.6 vor Stable.
+- Dependabot-PRs #41–#45 offen, nicht gemergt; #41 Electron 45.2.3 `unstable` mit 3 fehlgeschlagenen Checks, #42–#45 mit Fehlschlägen bzw. `mergeable` unbekannt.
+- Release-Vorbereitung: PR #49 offen, `mergeable=true`, `unstable` (Read-the-Docs-Status); CI `81f808a`: 22/23 erfolgreich, `build (macos-latest)` extern ohne Runner abgebrochen (Run `51144392983`, 19:21:07 UTC, 0 Schritte); CI `b501668`: 23/23 erfolgreich inklusive macOS (Run `51160448831`, Job `158004030734`, 20:21:23–20:23:25 UTC). Website PR #11 offen, `clean`, 6/6 Checks und Vercel grün; PR #12 nicht Teil von RC2. Kein Tag/Release `v1.0.8-rc.2`.
+- Read the Docs: Commit-Status `failure` auf `eb54033`, `81f808a` und `b501668`; `mkdocs --strict` bricht ab (4 Seiten nicht in `nav`, `Readme.md`-Link `../ROADMAP.md` fehlt). Bestehend auf dem PR-Branch, kein Codefehler.
+- Artefakte `dist/rc2/` unverändert erneut geprüft: `sha256sum -c SHA256SUMS.txt` OK, SHA-512 des Installers = `rc.yml`, Blockmap v2 6684 Blöcke Summe = 139.821.528, `rc.yml` 364 Bytes, Runtime-Versionen im Asar (`discord-rpc` 4.0.1, `ws` 7.5.13, `electron-updater` 6.8.9, `semver` 7.7.4), beide `NotSigned`.
+- Keine Tests neu ausgeführt (nur lesende Prüfung); frühere Testnachweise aus Abschnitt 24 bleiben gültig.
+
+### Ergebnis
+- **Security-Triage:** RC2-Vorabveröffentlichung sicherheitsseitig nur bedingt vertretbar; keine kritische Runtime-Lücke, aber hohes Electron-TLS-Advisory. Vor Veröffentlichung Electron-Update `>= 44.9.1` und Neubau empfohlen; ohne Update nur bei ausdrücklicher Risikoakzeptanz. Stable nicht freigegeben.
+- **Release-Vorbereitung:** Entwurf vollständig, nicht veröffentlicht. Veröffentlichung im aktuellen Stand nicht freigegeben (blockiert bis Entscheidung zu Electron und Artefaktweg). Danach unsignierte GitHub-Vorabversion mit dokumentierten Einschränkungen vertretbar; keine Rechts-/Sicherheits-/Produktionsfreigabe. Stable 1.0.8 nicht freigegeben.
+- Kein Merge, kein Tag, kein GitHub-Release, kein Deployment, keine Dependency-Updates; Hauptarbeitsordner `Sicherung` (`feature/theme-css-animation-api`, 221 Einträge) unverändert.
+
+---
+
+## 2026-12-22 – Abschließende Release-Abnahme RC2 (Audit, keine Produktänderung)
+
+**Desktop-Branch:** `release/1.0.8-rc.2` bei `eb54033d77460b64fc6f29d2ecf342c475d7a404` (PR #49, unverändert)
+**Website-Branch:** `fix/integration-db-close` bei `de238238449f1adf3c0c4ee01dbb5261ca30252e` (PR #11, unverändert); `master` `058ed9ec46dd570be2b5dc5883f0db3c1865b394`
+
+### Änderungen
+- Keine Produktcode-, Datenbank- oder Artefaktänderung, kein Neubau.
+- Doku-Commits auf PR #49: `6f78d2b`, `276fb97` und der abschließende Korrektur-Commit (nur `docs/releases/1.0.8-rc.2-acceptance.md` und `Pre_Changelog.md`; Hash im Abschlussbericht). Details: Abschnitt 24.
+- `docs/releases/1.0.8-rc.2-acceptance.md`: neuer Abschnitt 24 (abschließende Release-Abnahme: Repo-/PR-Status, CI, vollständige Prüfnachweise, finale Artefaktdaten, Sicherheits-/Datenschutzbewertung, Blockaden, Empfehlung RC2/Stable) sowie Konsistenzhinweise in den Abschnitten 5, 12, 13, 14, 16, 17, 18, 19 und 20.
+- PR-Beschreibung #49: veraltete Zwischenbuild-Artefaktwerte durch finale Werte ersetzt; Nachträge 3 und 4 ergänzt.
+
+### Prüfung
+- GitHub-Status (22.12.2026): Desktop PR #49 offen, nicht gemergt, `mergeable=true`, `mergeable_state=unstable`; Code-Stand `eb54033`: 5 Commits, 14 Dateien, +583/−8; mit Doku-Commits `6f78d2b`/`276fb97`: 7 Commits, 14 Dateien, +743/−8; abschließender Doku-Commit nur Doku. Website PR #11 offen, nicht gemergt, `mergeable=true`, `clean`, 6/6 Checks grün; Website PR #12 offen (nicht Teil von RC2, 6/6 Checks grün); Website #1 offen.
+- CI Desktop `eb54033`: 23 Check-Läufe, 22 erfolgreich, 1 abgebrochen (`build (macos-latest)` im Workflow `Build WebRadio`, 0 Schritte, `runner_id 0`, „The job was not acquired by Runner of type hosted even after multiple attempts“; externes Runner-Problem, kein Codefehler). Für `eb54033` kein laufender Job; kein Re-Run ausgelöst. Doku-Commits starteten neue CI-Läufe (Stand 22.12.2026, 19:04 UTC: 13 erfolgreich, 6 in Arbeit, 1 queued/macOS; nicht vollständig abgewartet).
+- Desktop: `final-desktop.log` BUILD=0; `final-desktop-test.log` TEST=0 inkl. `account-auth.test.js` 31/31; Lint 0 Fehler/201 Warnungen; i18n-Validierung Exit 0; Release-Validator `1.0.8-rc.2` erfolgreich. CI-Build-, Test- und Lint-Jobs auf `eb54033` erfolgreich.
+- Website: Unit 113 Suites/1325 Tests; Integration 17 Suites bestanden/1 übersprungen (263 Tests bestanden/6 übersprungen), Exit 0, keine Open-Handle-Warnung; Typecheck Exit 0; Lint 0 Fehler/14 Warnungen; i18n-Audit Exit 0 (Altbestand nicht migrierter Dateien bleibt).
+- Account-Linking, Vault/Persistenz, DPAPI/safeStorage, Refresh, Trennen/Widerruf: Ergebnisse aus Abschnitt 23 erneut gegen die Protokolle geprüft (gepackter RC2-Portable-Build, lokale Website/Test-DB/Testkonto, Laufzeit-Netzwerkumlenkung, kein Produktionstest).
+- Finale Artefakte `dist/rc2/` erneut entpackt und geprüft: Installer 139.821.528 Bytes SHA-256 `3e849c2147a29a7c4367a8c0815ebc70a6f13827abc1e719cbeca817455f533d`, Portable 139.614.226 Bytes SHA-256 `1943f570ea070c6338a9db4f76eabff2422d489b3918971cad0ebce6922c4a82`, Blockmap 147.405 Bytes SHA-256 `022edc1f884f27ce25ef6e01f8fd78b9e641420a5bf9b8006fbf31f439ea3b04` (v2, 6684 Blöcke, Summe = Installergröße), `rc.yml` 364 Bytes SHA-256 `e1e7557f6daa1d19354c478c1f1600002ade87df06cfb013255bbd9609e9f7c2` (Version `1.0.8-rc.2`, Größe/SHA-512 passen zum Installer), `SHA256SUMS.txt` OK; `app.asar` in beiden identisch `516e2749affb3684981dd84fa80c58f011253dc87d123ec6b0a8046119509788`; `package.json` `webradio@1.0.8-rc.2`; `app-update.yml` Kanal `rc`; `ffmpeg.exe` in beiden vorhanden (82.797.568 Bytes, SHA-256 `04e1307997530f9cf2fe35cba2ca7e8875ca91da02f89d6c7243df819c94ad00`); beide `NotSigned`.
+- Sicherheit: keine Tokens/Secrets (`wbr_da_`, `wbr_dr_`, `wbr_ac_`, Testpasswort) in Diff, Logs, App-Stdout, Website-Dev-Log, Profildateien oder extrahierten Artefakten; geschützte Bereiche (IPC-Trust, K-6, Plugin-Broker, AudioEngine/AudioWorklet/PCM/DSP/EQ, FFmpeg-Architektur, Sandbox) im RC2-Diff unverändert. Produktion nur lesend geprüft.
+- Dependabot (nur lesend abgefragt): 50 offene Alerts laut API (GitHub-Hinweis: 51; 3 kritisch, 30 hoch, 13 mittel, 4 niedrig; 48 Development-Scope, 2 Runtime-Scope u. a. `ws` hoch); `electron` 44.4.1 mit hohem Advisory (GHSA-jr5w-w6x2-84p9), Dependabot-PRs #41–#45 offen. Keine Ausnutzungsbewertung im Audit; als offener Prüfpunkt dokumentiert.
+
+### Ergebnis
+- **Dreiwege-Einordnung:** Vor RC2-Vorabveröffentlichung keine technische Code-Blockade festgestellt; als Einschränkung dokumentierbar: unsignierte Artefakte, fehlender Produktionstest, ausstehende rechtliche Freigabe (keine Freigabe behauptet), extern abgebrochener macOS-CI-Job, offene Dependency-Advisories, Website-PRs #11/#12, Renderer-Speicher/Tray-Mock/Linux/macOS; zwingend vor Stable: rechtliche Freigabe und passende Datenschutzerklärung, Produktionstest, Code-Signing, vollständig grüne CI, Advisory-Triage, Merges, Neubau.
+- **RC2:** `RC2 BEDINGT RELEASEFÄHIG` als ausdrücklich gekennzeichnete, unsignierte GitHub-Vorabversion; Einschränkungen: unsignierte Artefakte, kein positiver Produktionstest mit dediziertem Testkonto, rechtliche Freigabe der Datenschutzerklärung ausstehend (veröffentlichte Fassung Stand 31.10.2026 mit Platzhaltern, ohne Desktop-Verknüpfung), extern abgebrochener macOS-CI-Job, offene Dependency-Advisories (Dependabot, u. a. `ws` und `electron`).
+- **Stable 1.0.8:** `NICHT FREIGEGEBEN` (rechtliche Freigabe/Datenschutzerklärung, Produktionstest, Code-Signing, vollständig grüne CI, Triage/Behebung der Dependency-Advisories, Merges PR #49/Website #11/#12, Neubau mit neuen Hashes).
+- Kein Merge, kein Tag, kein GitHub-Release, kein Deployment, keine Stable-Freigabe; Hauptarbeitsordner unverändert.
+
+---
+
+## 2026-12-22 – Account-Linking im gepackten RC2-Build untersucht (keine Produktänderung)
+
+**Desktop-Branch:** `release/1.0.8-rc.2` (ab `dd62c09d2576b39075a806ad05cf4028762f7b61`)
+**Website-Branch:** `fix/integration-db-close` (`de238238449f1adf3c0c4ee01dbb5261ca30252e`, unverändert)
+
+### Änderungen
+- Keine Produktcode-Änderung. Untersucht: `electron/core/services/AccountAuthService.js`, `electron/core/services/AccountTokenStore.js`, `electron/core/ipc/accountHandlers.js`, `renderer/components/settings/AccountSettings.jsx`, `electron/core/config/webradioEndpoints.js`, `electron/preload.js`, `electron/core/app/SettingsWindow.js` und die gepackte `app.asar`. Der Verdacht (Konto werde nicht gespeichert oder nach Neustart nicht angezeigt) bestätigte sich nicht; im gepackten RC2-Build mit echtem `safeStorage`, Oberfläche und Neustart wurde kein Fehler reproduziert.
+- **Dokumentation:** `docs/releases/1.0.8-rc.2-acceptance.md`: Abschnitt 23 (Nachtrag 3) mit Testaufbau, Ergebnissen, Grenzen und Nachweis fehlender Tokens in Logs; Querverweise in den Abschnitten 8 und 9 ergänzt.
+
+### Prüfung
+- Gepackte finale Portable (`app.asar` SHA-256 `516e2749…9788`) mit isoliertem Profil, gegen lokale Website/Test-DB und Testkonto `e2e-desktop-link@webradio.test` (nur Test-DB); zur Laufzeit wurden die App-HTTP-Aufrufe auf die lokale Website umgelenkt, kein Quellcode-/Artefakt-Eingriff.
+- Verknüpfen, Vault-Erstellung (1072 Bytes, `encrypted=true`, kein Klartext), Kontozuordnung, vollständiges Beenden (0 Prozesse), Neustart (Konto/Status wiederhergestellt), Token-Refresh (Rotation, alter Access-Token 401, neuer 200), Trennen (Vault entfernt, DB `client_revoked`), Remote-Widerruf (`DEVICE_REVOKED`, Vault entfernt): bestanden.
+- Keine Tokens/Secrets (`wbr_da_`, `wbr_dr_`, `wbr_ac_`, Testpasswort) in App-Logs, App-Stdout, Website-Dev-Log oder Profildateien gefunden.
+- Produktion nur lesend geprüft (Zustimmungsseite/Chunks vorhanden, Fehlerantworten schema-gleich); keine Produktionsdaten geändert, kein Produktionskonto erstellt.
+
+### Grenzen
+- Positiver Test gegen die Produktionswebsite bleibt mangels dediziertem Produktionstestkonto blockiert (A1/A2); das vorhandene `%APPDATA%\webradio`-Profil wurde nicht verändert.
+- Keine Änderung an RC2-Bewertung/Blockaden (Signierung B3, Datenschutz A3, macOS-CI).
+
+---
+
+## 2026-12-21 – Finalisierung zur Releasefähigkeit: C4-Visualizer-Fix, B1-CI-Fix, finale Artefakte
+
+**Desktop-Branch:** `release/1.0.8-rc.2` (ab `f682fb7d69c2727f29ca589d620f33aac31f02ce`)
+**Website-Branch:** `fix/integration-db-close` (`de238238449f1adf3c0c4ee01dbb5261ca30252e`, unverändert)
+
+### Änderungen
+- **C4 – CPU-Last im Leerlauf (Desktop):** Ursache der auffälligen CPU-Last war die Visualizer-Schleife in `renderer/components/PlayerBar.jsx`. `initPlayer()` legt den Analyser bereits beim Start an; die `useEffect` startete `requestAnimationFrame(draw)` deshalb dauerhaft (ca. 60 fps) sobald das Hauptfenster sichtbar war, auch ohne Wiedergabe. Profil zeigte `getByteFrequencyData`/`requestAnimationFrame`/`clearRect`/`fillRect`, GPU-Prozess und Renderer verbrauchten zusammen ca. 0,26 Kern. Fix: Die Schleife läuft nur noch bei aktiver Wiedergabe (`effectivePlaying`), sonst wird das Canvas einmal geleert und die Effect-Abhängigkeit ist `[effectivePlaying]`. Keine Änderungen an AudioEngine, AudioWorklet, PCM/DSP/EQ, IPC-Trust, K-6, Plugin Broker, FFmpeg-Architektur oder Sandbox.
+- **B1 – CI Ubuntu-Job (Desktop):** `build (ubuntu-latest, 26.x)` scheiterte an der vom Runner-Image vorkonfigurierten Fremdquelle `https://packages.microsoft.com/ubuntu/26.04/prod` (HTTP 403). Die benötigten Pakete kommen aus dem Ubuntu-Archiv. In `.github/workflows/ci.yml` wird diese Microsoft-APT-Quelle vor `apt-get update` entfernt (`sudo rm -f /etc/apt/sources.list.d/*microsoft*`). Keine Tests übersprungen, keine Prüfungen deaktiviert.
+- **C3 – Installer/Update-Tests mit finalen Artefakten:** RC1→RC2-Update und saubere RC2-Neuinstallation in `%LOCALAPPDATA%\Programs\webradio` mit isolierten Testprofilen (`--user-data-dir`) geprüft: Installation, Erststart, Theme-Persistenz über Neustart, Schließen in den Tray, Wiederherstellen, explizites Beenden, Deinstallation, Erhalt der Testprofildaten. Die bestehende RC1-Installation und das RC1-Benutzerprofil wurden vorher gesichert und danach vollständig wiederhergestellt.
+- **Dokumentation:** `docs/releases/1.0.8-rc.2-acceptance.md`: finale Artefaktgrößen/Hashes, C4-Messreihe vorher/nachher, C3-Ergebnisse, CI-Status ergänzt.
+
+### Prüfung
+- Desktop: `npm ci` Exit 0; `npm run build` Exit 0; `npm test` Exit 0 (alle Suites, `account-auth.test.js` 31/31); `npm run lint` 0 Fehler/201 Warnungen; `npm run i18n:validate` Exit 0; `node scripts/release/validate.js` erfolgreich.
+- C4 (Portable, frisches Profil, Hauptfenster sichtbar/fokussiert, Leerlauf, 60 s): vorher +15,44 CPU-s (0,257 Kern; Renderer +5,27 s, GPU +10,16 s, Main +0,03 s); nachher +2,73 CPU-s (0,046 Kern; Renderer +2,03 s, GPU +0,27 s, Main +0,44 s). Renderer-Profil nachher: 99,94 % idle, keine Visualizer-Aufrufe. RAM stabil (ca. 537–551 MB WS).
+- C3: Update-Installer Exit 0; installierte Version `1.0.8-rc.2`, 190 Dateien, `app.asar`-SHA-256 `516e2749affb3684981dd84fa80c58f011253dc87d123ec6b0a8046119509788`, `ffmpeg.exe` vorhanden, Registry `1.0.8-rc.2`, Startmenü-Verknüpfung vorhanden, `NotSigned`. Start bereit in 1,39 s (Neustart 0,98 s); Theme `obsidian` über Neustart erhalten; Schließen → unsichtbar, 5 Prozesse bleiben; Wiederherstellen funktioniert; `app.quit()` → 0 Prozesse. Deinstallation: Ordner/Registry/Verknüpfung entfernt, Testprofil unverändert, RC1-Profil unverändert. Neuinstallation: gleiche Werte, Start 1,27 s, Neustart 0,97 s, Theme `aurora` erhalten, Deinstallation sauber. RC1 danach wiederhergestellt (114 Dateien, `1.0.8-rc.1`, Registry `1.0.8-rc.1`, Profil-Hash `44546c2f…bcf2`, 47 Einträge).
+- Artefakte: Installer 139.821.528 Bytes SHA-256 `3e849c2147a29a7c4367a8c0815ebc70a6f13827abc1e719cbeca817455f533d`; Portable 139.614.226 Bytes SHA-256 `1943f570ea070c6338a9db4f76eabff2422d489b3918971cad0ebce6922c4a82`; Blockmap 147.405 Bytes; `rc.yml` 364 Bytes, SHA-512/Größe passen zum Installer; `SHA256SUMS.txt` aktualisiert. Beide `NotSigned`.
+- Website (unverändert): Unit 113 Suites/1325 Tests bestanden; Integration 17 Suites bestanden/1 übersprungen (263 Tests bestanden/6 übersprungen, Exit 0, keine Open-Handle-Warnung); Type-Check Exit 0; Lint 0 Fehler/14 Warnungen; i18n-Audit Exit 0.
+- Produktion: keine Änderungen; Negativprobes unverändert dokumentiert. A1/A2-Positivtest weiterhin ohne dediziertes Testkonto blockiert; B3 weiterhin ohne Signaturzertifikat blockiert.
+
+### Grenzen
+- A1/A2-Positivpfad gegen Produktion, B3-Signierung und rechtliche Freigabe (A3) bleiben offen; siehe Abschnitt „Grenzen“ des vorherigen Eintrags.
+- Keine Produktionsmigration, kein Deployment, kein Merge, kein Tag, kein Stable-Release.
+
+---
+
+## 2026-12-21 – Abschlussauftrag Gruppe A–C: Tray-Close-Fix, C1-Test-Teardown, Datenschutzabgleich
+
+**Desktop-Branch:** `release/1.0.8-rc.2` (ab `d180fafc1bf634c6d1abe842b79e7a243ecfa2bc`)
+**Website-Branch:** `fix/integration-db-close` (ab `master` `058ed9ec46dd570be2b5dc5883f0db3c1865b394`, Commit `de238238449f1adf3c0c4ee01dbb5261ca30252e`, PR #11)
+
+### Änderungen
+- **C3 – Tray/Close (Desktop):** `electron/core/app/MainWindow.js`: Das Hauptfenster blendet sich beim Schließen in den Tray aus (`app.isQuiting` prüfen, `event.preventDefault()`, `window.hide()`), statt die App zu beenden. `electron/main.js`: `before-quit` setzt `app.isQuiting = true` synchron, bevor Electron Fenster schließt. Das Tray-Menü „Beenden“ setzte `app.isQuiting` bereits; die App beendet sich dadurch weiterhin vollständig. Einstellungsfenster schließen normal. Keine Änderungen an IPC-Trust, K-6, Plugin Broker, AudioEngine/AudioWorklet/PCM/DSP/EQ, FFmpeg-Architektur oder Sandbox-Standardwerten.
+- **C1 – Jest Open Handle (Website):** In sechs Integrationstests fehlte `await db.close()` im Teardown (`desktop-account-linking`, `news-media-s3`, `news-quota`, `news-scheduling`, `phase6`, `translation/public-delivery`; `phase6` hatte keinen `afterAll`). Teardown ergänzt; keine Produkt-/Sicherheitslogik geändert. Kein `forceExit`, keine Testentfernung.
+- **A3 – Datenschutz (Desktop, Entwurf):** `docs/PRIVACY.md`: Abschnitt „WebRadio-Konto und Kontoverknüpfung“ um tatsächlich lokal gespeicherte Profil-/Geräteinformationen, fehlende Hardware-Kennung, Löschung beim Trennen und Verantwortlichkeit/Kontakt/Betroffenenrechte ergänzt; weiterhin ausdrücklich rechtlich nicht freigegeben. Neue technische Prüf-/Änderungsvorlage `docs/LEGAL_DESKTOP_ACCOUNT_LINKING_REVIEW.md` mit Status `TECHNISCH GEPRÜFT – RECHTLICHE FREIGABE AUSSTEHEND`.
+- **Artefakte (Desktop, Neubau):** Nach dem C3-Fix und mit vollständigem `npm ci` neu gebaut (`UPDATE_CHANNEL=rc npm run dist -- --publish=never`). Der frühere Portable-/Installer-Build enthielt kein `resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe`; der Neubau enthält die gebündelte FFmpeg-Binary (deshalb größere Artefakte). Installer und Portable enthalten dieselbe `app.asar`; `rc.yml` und `SHA256SUMS.txt` passen zu den neuen Artefakten. Keine Signatur (weiterhin `NotSigned`).
+- **Dokumentation:** `docs/releases/1.0.8-rc.2-acceptance.md`: Artefakt-Hashes/Größen aktualisiert und Nachtrag zum Abschlussauftrag ergänzt.
+
+### Prüfung
+- Desktop: `npm run build` Exit 0; `npm test` Exit 0; `npm run lint` 0 Fehler/201 Warnungen; `node scripts/release/validate.js` erfolgreich; `scripts/tests/window-manager.test.js` 6/6.
+- Gepackte RC2 (Portable entpackt, eigenes Testprofil): Start bis Hauptfenster bereit ca. 1,2 s; 5 Prozesse im Leerlauf, 6 mit Einstellungen; RAM nach 60 s stabil (WS 678,4 → 657,9 MB, privat 374,4 → 324,3 MB nach Öffnen von Einstellungen/Konto); kumulierte CPU im 60-s-Leerlauf mit offenen Fenstern +22,1 s (ca. 0,37 Kern, auffällig, nicht optimiert). Schließen des Hauptfensters lässt Prozesse weiterlaufen und blendet nur aus; Wiederherstellen über Show/Fokus funktioniert; explizites Beenden über `app.quit()` beendet alle Prozesse ohne Reste; Neustart ca. 1,1 s mit gültiger `settings.json` (Hashänderung nur durch `updates.lastCheck`). Beschädigte Vault (Klartext-Sentinel) liefert `VAULT_CORRUPT`, keine Tokenanzeige, keine Sentinel-Einträge in Logs, Datei unverändert; SafeStorage-unavailable/basic_text weiterhin durch `account-auth.test.js` 31/31 abgedeckt. Testprofil archiviert, ursprüngliches RC1-Profil wiederhergestellt (`settings.json`-Hash `44546c2f…bcf2`), RC1-Installation unverändert.
+- Tray-Menüpfade per Mock-Harness geprüft: Show/Fokus, Play/Pause, Stop, Einstellungen, Update-Prüfung, Beenden (`isQuiting=true`, `app.quit()`), Doppelklick, Tray-Destroy.
+- Website: Einzeltest `desktop-account-linking` 19/19; volle Integration 17 Suites bestanden/1 übersprungen (S3), 263 Tests bestanden/6 übersprungen, keine „Jest did not exit“-Warnung, Exit 0; Unit 113 Suites/1325 Tests; Lint 0 Fehler; Type-Check Exit 0; PR #11 CI grün.
+- Produktion: reine Negativprobes gegen `/api/v1/desktop/token`, `/api/v1/desktop/me`, `/api/v1/desktop/revoke`, `/api/account/desktop/authorize`, `/api/account/desktop/devices`; keine Produktionsdaten geändert. Positiver Account-Linking-Test gegen Produktion ohne dediziertes Testkonto nicht möglich (BLOCKIERT).
+- B1 Geräteverwaltung: isolierte lokale Test-DB, Testaccount `rc2-b1-device@webradio.test`, 10 Geräte, 11. Gerät HTTP 409 `device_limit_reached`, UI-Widerruf einzelne/alle Geräte, bereits widerrufen, abgelaufene Sitzung, Desktop-/Mobile-Ansicht; Testdaten danach vollständig entfernt.
+- B3 Signierung: kein gültiges Zertifikat/kein privater Schlüssel verfügbar; `BLOCKIERT – KEIN GÜLTIGES SIGNING-ZERTIFIKAT`.
+
+### Grenzen
+- Positiver Account-Linking- und Token-Persistenztest mit verknüpftem Konto im gepackten Build bleibt mangels dediziertem Produktionstestkonto blockiert.
+- Rechtliche Freigabe der Datenschutzerklärung steht aus; veröffentlichte Produktionsfassung enthält weiterhin Platzhalter und keine Desktop-Verknüpfungsabschnitte.
+- Keine Windows-Signierung; keine Produktionsmigration, kein Deployment, kein Merge, kein Stable-Tag.
+
+---
+
+## 2026-12-21 – RC2: Windows-Release-Abnahme und Account-Linking-E2E
+
+**Branch:** `release/1.0.8-rc.2` (ab `main` `71794aa7adfd398f5e82993b996519ecd4fed02b`, isolierte Arbeitskopie)
+**Website-Ausgangsstand:** `master` `058ed9ec46dd570be2b5dc5883f0db3c1865b394` (unverändert, kein Commit)
+
+### Änderungen
+- `package.json`, `package-lock.json`: Version `1.0.8-rc.1` → `1.0.8-rc.2`.
+- `CHANGELOG.md`: Eintrag `v1.0.8-rc.2` ergänzt.
+- `docs/releases/1.0.8-rc.2.md`: Release Notes RC2 ergänzt.
+- `electron-builder.yml`: `portable.artifactName` auf `${productName}-${version}-win-${arch}-portable.${ext}` gesetzt. Ursache: NSIS- und Portable-Target nutzten denselben `artifactName`; der Portable-Build überschrieb den Installer, und `rc.yml` verwies danach auf die Portable-Binary.
+- Dokumentation: RC2-Abnahmebericht unter `docs/releases/1.0.8-rc.2-acceptance.md`.
+- Keine Änderungen an Website, Datenbankmigrationen, Produktionsdaten, Sandbox-Konfiguration (`osSandbox.enabled` bleibt Standard `false`) oder Sicherheitslogik.
+
+### Prüfung
+- `npm run build`: Exit 0. `npm test`: Exit 0. `npm run lint`: 0 Fehler, 201 Warnungen. `node scripts/release/validate.js`: erfolgreich.
+- Website (isolierte Testumgebung): `desktop-auth`/`desktop-routes` 9/9 bestanden; `desktop-account-linking.integration.test.ts` 19/19 bestanden (Jest meldet offenen Handle, Exit 1).
+- Isolierter Account-Linking-E2E (echte Electron-`safeStorage`, echte `AccountAuthService`, lokale Website mit eigener Test-DB, Testaccount `e2e-desktop-link@webradio.test`): 23/23 bestanden.
+- Windows-Installation: Update RC1→RC2, Neuinstallation, Start, Trennen/Zwangsbeenden, Deinstallation, beschädigte Installation getestet; ursprüngliche RC1-Installation und Benutzerdaten danach aus Backup wiederhergestellt.
+- Build-Artefakte: Installer `WebRadio-1.0.8-rc.2-win-x64.exe` (118.098.548 Bytes, SHA-256 `01ec9b81c384a3c83642e794e5fe29d8525f2cbebbfc66a0fd8693bfd46584f4`, nicht signiert) und Portable `WebRadio-1.0.8-rc.2-win-x64-portable.exe` (117.891.248 Bytes, SHA-256 `aa817dc14e6b7b325ed31337f67ec15384b773c6e05920d4b48a35c4e2e61dee`, nicht signiert).
+
+### Grenzen
+- Kein positiver Test gegen die Produktionswebsite (kein dafür vorgesehener Testaccount vorhanden); Ablauf nur in isolierter Testumgebung.
+- Credential-Storage mit gepacktem Release und verknüpftem Konto nicht getestet (gepackte App ist an Produktionsdomain gebunden).
+- Pull Request/CI auf GitHub nicht erstellt/abgewartet (GitHub-Schreibzugriff in dieser Umgebung nicht verfügbar).
+- Datenschutzfassung v1 bleibt rechtlich nicht freigegeben.
+
+---
 ## 2026-12-21 15:30:00 UTC - Phase 6: CI-Blocker und Kontoverknüpfungs-Feinschliff
 
 **Ausführende Person:** Buffy (KI-Agent)

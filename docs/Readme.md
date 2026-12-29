@@ -67,7 +67,7 @@ Sie umfasst unter anderem:
 
 # 🛣️ Roadmap
 
-Der aktuelle Entwicklungsstand und alle geplanten Funktionen sind in der zentralen [Roadmap](../ROADMAP.md) dokumentiert.
+Der aktuelle Entwicklungsstand und alle geplanten Funktionen sind in der zentralen [Roadmap](https://github.com/YourEliteSystems/WebRadio/blob/main/ROADMAP.md) dokumentiert.
 
 ## Nächste Meilensteine
 

@@ -39,6 +39,10 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", async () => {
+    // Synchron setzen, bevor Electron die Fenster schließt: Der Close-Handler
+    // des Hauptfensters unterscheidet dadurch explizites Beenden vom
+    // Schließen ins Tray.
+    app.isQuiting = true;
     await Application.shutdown();
 });
 
